@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx -y esbuild src/SceneView.jsx --bundle=false --jsx=automatic --loader=jsx --outfile=/dev/null)",
+      "Bash(npx -y esbuild src/SceneView.jsx --bundle=false --jsx=automatic --outfile=nul)",
+      "Bash(npx vite:*)",
+      "WebSearch"
+    ]
+  }
+}

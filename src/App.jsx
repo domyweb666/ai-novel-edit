@@ -1,0 +1,431 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Download, Upload, ChevronDown, Search, FileText, Wand2, Rows3, BarChart3, GitBranch,
+  Zap, Moon, Sun, ScrollText, PanelLeft, PanelLeftClose, MessageSquare,
+  Users, Key, BookOpen, Network, Lightbulb, Menu,
+} from 'lucide-react';
+import { NovelProvider, useNovel } from './context';
+import Sidebar from './Sidebar';
+import SceneView from './SceneView';
+import {
+  LorebookModal, RelationshipModal,
+  CharacterModal, CharactersModal, ProseModal,
+} from './Modals';
+import { AutoOptimizerModal } from './AutoOptimizer';
+import { SearchModal } from './SearchModal';
+import { CharacterCoachModal } from './CharacterCoachModal';
+import { ChaptersModal } from './ChaptersModal';
+import { StatsModal } from './StatsModal';
+import { BranchMapModal } from './BranchMapModal';
+import { buildFullProjectMarkdown } from './markdownExport';
+import { exportFullProjectWord } from './exportWord';
+import AutoMemoryWorker from './AutoMemoryWorker';
+import StoryboardView from './StoryboardView';
+import BrainstormView from './BrainstormView';
+import QuickStartModal from './QuickStartModal';
+import { AudienceSimulatorModal } from './AudienceSimulator';
+import { ToastProvider, toast } from './Toast';
+import { checkClaude, getClaudeModel, setClaudeModel } from './api';
+
+function MenuSection({ title, children }) {
+  return (
+    <div className="py-1.5">
+      <div className="px-3 py-1 text-sm font-semibold text-stone-400 dark:text-stone-500 uppercase tracking-wider">{title}</div>
+      <div className="space-y-0.5">{children}</div>
+    </div>
+  );
+}
+
+function MenuBtn({ icon, label, onClick, danger }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`w-full flex items-center gap-2.5 px-3 py-2 text-left text-sm rounded-lg transition-colors
+        ${danger
+          ? 'text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40'
+          : 'text-stone-700 hover:bg-stone-100 dark:text-stone-200 dark:hover:bg-stone-800/80'}`}
+    >
+      <span className="text-stone-400 dark:text-stone-500 shrink-0">{icon}</span>
+      {label}
+    </button>
+  );
+}
+
+function AppInner() {
+  const { state, dispatch } = useNovel();
+  const { apiKey, novelTitle } = state;
+
+  const [viewMode, setViewMode] = useState('scene'); // 'scene' | 'storyboard'
+  const [modal, setModal] = useState(null);
+  const [showSearch, setShowSearch] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [keyDraft, setKeyDraft] = useState(apiKey);
+  /** 左側劇本結構：預設展開，可由頂欄收合 */
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [uiTheme, setUiTheme] = useState(() => localStorage.getItem('novel_ui_theme') || 'light');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showQuickStart, setShowQuickStart] = useState(false);
+  const [claudeStatus, setClaudeStatus] = useState({ reachable: true, available: true });
+  const [claudeModel, setClaudeModelState] = useState(getClaudeModel());
+
+  const toggleModel = () => {
+    const next = claudeModel.includes('opus') ? 'claude-sonnet-4-6' : 'claude-opus-4-8';
+    setClaudeModel(next);
+    setClaudeModelState(next);
+  };
+
+  const fileRef = useRef(null);
+  const mdMenuRef = useRef(null);
+  const docMenuRef = useRef(null);
+  const moreMenuRef = useRef(null);
+  const footerMoreBtnRef = useRef(null);
+  const sceneViewRef = useRef(null);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    const handler = e => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        e.preventDefault();
+        setShowSearch(v => !v);
+      }
+      if (e.key === 'Escape') {
+        setShowSearch(false);
+        setShowStats(false);
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+
+
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', uiTheme === 'dark');
+    localStorage.setItem('novel_ui_theme', uiTheme);
+  }, [uiTheme]);
+
+  // 偵測本機 Claude 後端狀態（文字生成走訂閱），啟動時與每 20 秒一次
+  useEffect(() => {
+    let alive = true;
+    const ping = () => checkClaude().then(s => { if (alive) setClaudeStatus(s); });
+    ping();
+    const id = setInterval(ping, 20000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+
+  useEffect(() => {
+    setKeyDraft(apiKey);
+  }, [apiKey]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Show Quick Start wizard when project appears empty
+  useEffect(() => {
+    const acts = state.acts || [];
+    const firstScene = acts[0]?.scenes?.[0];
+    const isEmpty = state.novelTitle === '我的小說'
+      && firstScene
+      && (!firstScene.history || firstScene.history.length === 0);
+    if (isEmpty) {
+      setShowQuickStart(true);
+    }
+  }, []);
+
+  const applyKey = () => {
+    dispatch({ type: 'SET_API_KEY', v: keyDraft.trim() });
+    setShowKeyInput(false);
+  };
+
+  const saveJSON = () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${novelTitle || '小說'}.novel.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    URL.revokeObjectURL(url);
+  };
+
+  const exportProjectMarkdown = mode => {
+    const md = buildFullProjectMarkdown(state, mode);
+    const safe = (novelTitle || '小說').replace(/[\\/:*?"<>|]/g, '_');
+    const blob = new Blob([md], { type: 'text/markdown; charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safe}.全專案.${mode}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    URL.revokeObjectURL(url);
+  };
+
+  const exportProjectWord = mode => {
+    exportFullProjectWord(state, mode);
+  };
+
+  const loadNovel = e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      try {
+        dispatch({ type: 'LOAD', data: JSON.parse(ev.target.result) });
+      } catch {
+        toast.error('無法解析檔案，請確認格式正確。');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+    e.target.value = '';
+  };
+
+  const navigateToScene = (actId, sceneId) => {
+    dispatch({ type: 'SELECT_SCENE', actId, sceneId });
+  };
+
+  const openModal = m => {
+    setModal(m);
+  };
+
+  return (
+    <div className="flex min-h-screen flex-col overflow-x-hidden bg-[var(--surface)] text-[var(--on-surface)]">
+
+      {/* 頂部選單列：Lumina Scribe 毛玻璃導覽 */}
+      <header className="fixed left-0 right-0 top-0 z-50 flex h-14 items-center gap-0 border-b border-stone-200/50 bg-stone-100/70 dark:border-stone-800/50 dark:bg-stone-900/80 backdrop-blur-xl px-2 sm:gap-2 sm:px-4 transition-colors">
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed(c => !c)}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-200/50 dark:text-stone-400 dark:hover:bg-stone-800/50 hover:text-emerald-500 dark:hover:text-emerald-400 transition-colors"
+          title={sidebarCollapsed ? '展開劇本結構' : '收起劇本結構'}
+          aria-expanded={!sidebarCollapsed}
+        >
+          {sidebarCollapsed ? <PanelLeft size={18} strokeWidth={1.75} /> : <PanelLeftClose size={18} strokeWidth={1.75} />}
+        </button>
+        <div className="ml-1 mr-4 hidden md:flex items-center">
+          <h1 className="text-lg font-headline italic tracking-wide text-emerald-800 dark:text-emerald-200">Lumina Scribe</h1>
+        </div>
+        <nav className="flex items-center gap-1 font-label text-[13px] uppercase tracking-wider sm:gap-2">
+          {/* Main View Toggle */}
+          <div className="flex bg-stone-200/50 dark:bg-stone-800/50 rounded-lg p-0.5 mr-1">
+            <button
+              onClick={() => setViewMode('scene')}
+              className={`px-3 py-1.5 rounded-md transition-all ${viewMode === 'scene' ? 'bg-white dark:bg-stone-700 text-emerald-700 dark:text-emerald-400 shadow-sm font-bold' : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'}`}
+            >寫作</button>
+            <button
+              onClick={() => { setViewMode('storyboard'); setSidebarCollapsed(true); }}
+              className={`px-3 py-1.5 rounded-md transition-all ${viewMode === 'storyboard' ? 'bg-white dark:bg-stone-700 text-emerald-700 dark:text-emerald-400 shadow-sm font-bold' : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'}`}
+            >看板</button>
+          </div>
+
+          {/* Search button */}
+          <button onClick={() => setShowSearch(true)} title="全文搜尋 (Ctrl+K)" className="p-2 text-stone-500 hover:bg-stone-200/50 dark:hover:bg-stone-800/50 rounded-lg">
+            <Search size={16} />
+          </button>
+
+          {/* Theme toggle */}
+          <button onClick={() => setUiTheme(t => t==='dark'?'light':'dark')} title="切換主題" className="p-2 text-stone-500 hover:bg-stone-200/50 dark:hover:bg-stone-800/50 rounded-lg">
+            {uiTheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
+
+          {/* Hamburger / overflow menu */}
+          <div className="relative" ref={menuRef}>
+            <button
+              onClick={() => setMenuOpen(o => !o)}
+              title="更多功能"
+              className={`p-2 rounded-lg transition-colors ${menuOpen ? 'bg-stone-200/70 dark:bg-stone-700/70 text-stone-900 dark:text-stone-100' : 'text-stone-500 hover:bg-stone-200/50 dark:hover:bg-stone-800/50'}`}
+            >
+              <Menu size={16} />
+            </button>
+            {menuOpen && (
+              <div className="absolute right-0 top-full mt-1 w-56 bg-white dark:bg-stone-900 shadow-xl border border-stone-200 dark:border-stone-800 rounded-xl p-1.5 z-[60]">
+                <MenuSection title="素材">
+                  <MenuBtn icon={<Users size={15} />} label="角色" onClick={() => { setModal('characters'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<BookOpen size={15} />} label="世界觀" onClick={() => { setModal('lorebook'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<Network size={15} />} label="關係圖" onClick={() => { setModal('relationships'); setMenuOpen(false); }} />
+                </MenuSection>
+                <div className="h-px bg-stone-200 dark:bg-stone-800 my-1" />
+                <MenuSection title="AI 工具">
+                  <MenuBtn icon={<Lightbulb size={15} />} label="靈感腦暴" onClick={() => { setViewMode('brainstorm'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<Wand2 size={15} />} label="角色助手" onClick={() => { setModal('charcoach'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<MessageSquare size={15} />} label="讀者模擬" onClick={() => { setModal('audience'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<Zap size={15} />} label="自動優化" onClick={() => { setModal('autoopt'); setMenuOpen(false); }} />
+                </MenuSection>
+                <div className="h-px bg-stone-200 dark:bg-stone-800 my-1" />
+                <MenuSection title="管理">
+                  <MenuBtn icon={<BarChart3 size={15} />} label="專案統計" onClick={() => { setShowStats(true); setMenuOpen(false); }} />
+                  <MenuBtn icon={<Rows3 size={15} />} label="章節編排" onClick={() => { setModal('chapters'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<GitBranch size={15} />} label="分支地圖" onClick={() => { setModal('branchmap'); setMenuOpen(false); }} />
+                </MenuSection>
+                <div className="h-px bg-stone-200 dark:bg-stone-800 my-1" />
+                <MenuSection title="匯出 / 匯入">
+                  <MenuBtn icon={<Download size={15} />} label="儲存 JSON" onClick={() => { saveJSON(); setMenuOpen(false); }} />
+                  <MenuBtn icon={<Upload size={15} />} label="載入 JSON" onClick={() => { fileRef.current?.click(); setMenuOpen(false); }} />
+                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 即時存檔" onClick={() => { exportProjectWord('current'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 正式稿" onClick={() => { exportProjectWord('canon'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 草稿" onClick={() => { exportProjectWord('working'); setMenuOpen(false); }} />
+                </MenuSection>
+              </div>
+            )}
+          </div>
+        </nav>
+        
+        {/* Claude 訂閱狀態 + 寫作模型切換 */}
+        <div className="ml-auto flex items-center gap-2">
+          <button
+            onClick={toggleModel}
+            title="切換寫作模型（Sonnet 跑量 / Opus 拼品質）"
+            className="px-2.5 py-1.5 rounded-lg text-xs font-bold tracking-wide bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
+          >
+            {claudeModel.includes('opus') ? 'Opus' : 'Sonnet'}
+          </button>
+          <span
+            title={claudeStatus.available ? 'Claude 訂閱就緒' : (claudeStatus.reachable ? '後端在，但 claude CLI 未登入' : '本機後端未啟動（跑 start-novel.bat）')}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold ${
+              claudeStatus.available
+                ? 'bg-emerald-500/10 text-emerald-600'
+                : 'bg-amber-500/10 text-amber-600'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${claudeStatus.available ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
+            {claudeStatus.available ? 'Claude' : (claudeStatus.reachable ? '未登入' : '後端離線')}
+          </span>
+
+          {/* Gemini key（選填，只給 RAG 檢索 + 生圖用）*/}
+          {!apiKey ? (
+            <button onClick={() => setShowKeyInput(true)} title="設定 Gemini Key（選填：RAG 檢索與生圖才需要）" className="flex items-center gap-1.5 bg-stone-500/10 text-stone-500 px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider">
+              <Key size={12} />
+              Gemini 選填
+            </button>
+          ) : (
+            <button onClick={() => setShowKeyInput(true)} title="修改 API Key" className="p-2 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg">
+              <Key size={14} />
+            </button>
+          )}
+          {showKeyInput && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-sm">
+               <div className="bg-white dark:bg-stone-900 p-6 rounded-2xl shadow-2xl border border-stone-200 dark:border-stone-800 w-80 space-y-4">
+                  <h3 className="font-headline italic text-lg text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                    <Key size={18} className="text-emerald-600" />
+                    Gemini API Configuration
+                  </h3>
+                  <input
+                    type="password"
+                    value={keyDraft}
+                    onChange={e => setKeyDraft(e.target.value)}
+                    className="w-full bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 rounded-xl px-4 py-2.5 text-sm text-stone-900 dark:text-stone-100"
+                    placeholder="貼上您的 API Key..."
+                  />
+                  <div className="flex gap-3">
+                    <button onClick={applyKey} className="flex-1 btn-primary-editorial py-2.5 rounded-xl text-sm font-bold uppercase">Apply</button>
+                    <button onClick={() => setShowKeyInput(false)} className="px-4 py-2.5 text-sm text-stone-500 hover:text-stone-800 dark:hover:text-stone-200">Cancel</button>
+                  </div>
+               </div>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* 左側劇本結構：預設顯示 */}
+      <aside
+        className={`fixed bottom-0 left-0 top-11 z-40 flex w-[min(18rem,85vw)] flex-col overflow-hidden border-r border-[var(--outline-variant)] bg-[var(--surface-container-low)] shadow-ambient transition-transform duration-200 ease-out motion-reduce:transition-none ${
+          sidebarCollapsed ? '-translate-x-full' : 'translate-x-0'
+        }`}
+      >
+        <Sidebar embedded />
+      </aside>
+
+      <div
+        className={`flex w-full min-w-0 flex-1 flex-col pt-14 transition-[padding] duration-200 ease-out motion-reduce:transition-none ${
+          sidebarCollapsed || viewMode === 'storyboard' ? 'pl-0' : 'pl-[min(18rem,85vw)]'
+        }`}
+      >
+        <div className={`flex w-full min-w-0 flex-col ${viewMode === 'scene' ? 'flex' : 'hidden'}`}>
+          <SceneView
+            ref={sceneViewRef}
+            onOpenProse={() => setModal('prose')}
+            onOpenStats={() => setShowStats(true)}
+            onOpenCharCoach={() => setModal('charcoach')}
+            sidebarCollapsed={sidebarCollapsed}
+          />
+        </div>
+        {viewMode === 'storyboard' && (
+          <div className="flex min-h-[calc(100dvh-3.5rem)] w-full flex-col bg-[var(--surface-container-lowest)] dark:bg-[var(--ds-background)]">
+            <StoryboardView 
+              onSelectScene={(actId, sceneId) => {
+                dispatch({ type: 'SELECT_SCENE', actId, sceneId });
+                setViewMode('scene');
+                setSidebarCollapsed(false);
+              }} 
+            />
+          </div>
+        )}
+        {viewMode === 'brainstorm' && (
+          <div className="flex min-h-[calc(100dvh-3.5rem)] w-full flex-col">
+             <BrainstormView />
+          </div>
+        )}
+      </div>
+      <input ref={fileRef} type="file" accept=".json" className="hidden" onChange={loadNovel} />
+
+      {showSearch && (
+        <SearchModal
+          onClose={() => setShowSearch(false)}
+          onNavigate={navigateToScene}
+          onOpenLorebook={() => {
+            setShowSearch(false);
+            setModal('lorebook');
+          }}
+          onOpenModal={m => { setShowSearch(false); setModal(m); }}
+          onSetViewMode={v => { setShowSearch(false); setViewMode(v); }}
+          onToggleTheme={() => setUiTheme(t => t === 'dark' ? 'light' : 'dark')}
+          onSaveJSON={() => { setShowSearch(false); saveJSON(); }}
+          onExportWord={m => { setShowSearch(false); exportProjectWord(m); }}
+        />
+      )}
+
+      {showStats && <StatsModal onClose={() => setShowStats(false)} />}
+
+      {modal === 'lorebook' && <LorebookModal onClose={() => setModal(null)} />}
+      {modal === 'relationships' && <RelationshipModal onClose={() => setModal(null)} />}
+      {modal === 'prose' && <ProseModal onClose={() => setModal(null)} />}
+      {modal === 'audience' && <AudienceSimulatorModal onClose={() => setModal(null)} />}
+      {modal === 'characters' && (
+        <CharactersModal
+          onClose={() => setModal(null)}
+          onEditChar={id => setModal({ type: 'char', id })}
+        />
+      )}
+      {modal?.type === 'char' && (
+        <CharacterModal charId={modal.id} onClose={() => setModal(null)} />
+      )}
+      {modal === 'autoopt' && <AutoOptimizerModal onClose={() => setModal(null)} />}
+      {modal === 'charcoach' && <CharacterCoachModal onClose={() => setModal(null)} />}
+      {modal === 'chapters' && <ChaptersModal onClose={() => setModal(null)} />}
+      {modal === 'branchmap' && <BranchMapModal onClose={() => setModal(null)} />}
+      {showQuickStart && <QuickStartModal onClose={() => setShowQuickStart(false)} />}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <NovelProvider>
+        <AppInner />
+        <AutoMemoryWorker />
+      </NovelProvider>
+    </ToastProvider>
+  );
+}
