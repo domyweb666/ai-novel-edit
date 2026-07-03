@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { useNovel } from './context';
-import { callGeminiStream, isClaudeReady } from './api';
+import { callLLMStream, isClaudeReady } from './api';
 import { X, UserPlus, Play, MessageSquare, Trash2, ShieldAlert } from 'lucide-react';
 import { toast } from './Toast';
 
 export function AudienceSimulatorModal({ onClose }) {
   const { state, dispatch } = useNovel();
-  const { apiKey, personas, acts, currentSceneId } = state;
+  const { personas, acts, currentSceneId } = state;
 
   const currentScene = acts.flatMap(a => a.scenes).find(s => s.sceneId === currentSceneId);
   const textContent = currentScene?.proseOutput?.trim() || currentScene?.history?.map(h => (h.isNarrator ? h.text : `${h.speakerName}：${h.text}`)).join('\n');
@@ -34,7 +34,7 @@ export function AudienceSimulatorModal({ onClose }) {
 
     try {
       let fullText = '';
-      for await (const chunk of callGeminiStream(apiKey, systemPrompt, `請閱讀以下最新章節片段並給予留言：\n\n${textContent}`, 0.8)) {
+      for await (const chunk of callLLMStream(systemPrompt, `請閱讀以下最新章節片段並給予留言：\n\n${textContent}`)) {
         fullText += chunk;
         setFeedbacks(prev => ({ ...prev, [persona.id]: fullText }));
       }

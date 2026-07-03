@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNovelStore } from './store';
-import { callGemini, isClaudeReady } from './api';
+import { callLLM, isClaudeReady } from './api';
 import { buildMemorySummaryPrompts } from './prompts';
 
 export default function AutoMemoryWorker() {
@@ -34,21 +34,21 @@ export default function AutoMemoryWorker() {
       }
 
       if (targetChar && targetMem) {
-        processMemory(targetChar, targetMem, state.apiKey);
+        processMemory(targetChar, targetMem);
       }
     });
 
     return unsubscribe;
   }, []);
 
-  const processMemory = async (char, mem, apiKey) => {
+  const processMemory = async (char, mem) => {
     processingRef.current = true;
     setProcessingState(`正在自動整理 [${char.name.split(' ')[0]}] 的回憶...`);
     try {
       const { system, user } = buildMemorySummaryPrompts(char, mem);
       // Give UI breathing room
       await new Promise(r => setTimeout(r, 1500));
-      const summary = await callGemini(apiKey, system, user, 0.7);
+      const summary = await callLLM(system, user);
       if (summary) {
         // Update store directly
         useNovelStore.getState().updateMemSummary(char.id, mem.sceneId, summary);

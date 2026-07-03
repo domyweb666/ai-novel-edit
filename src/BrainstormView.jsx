@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Sparkles, Save, Trash2, Layout, Users, Zap, Loader2 } from 'lucide-react';
 import { useNovelStore } from './store';
-import { callGemini, isClaudeReady } from './api';
+import { callLLM, isClaudeReady } from './api';
 import { parseModelJsonObject } from './jsonExtract';
 import { buildBrainstormSystemPrompt, buildBrainstormUserPrompt } from './prompts';
 import { toast } from './Toast';
@@ -9,7 +9,6 @@ import { toast } from './Toast';
 export default function BrainstormView() {
   const brainstorm = useNovelStore(s => s.brainstorm);
   const updateBrainstorm = useNovelStore(s => s.updateBrainstorm);
-  const apiKey = useNovelStore(s => s.apiKey);
   const store = useNovelStore();
 
   const [loading, setLoading] = useState(false);
@@ -24,7 +23,7 @@ export default function BrainstormView() {
     try {
       const sys = buildBrainstormSystemPrompt();
       const user = buildBrainstormUserPrompt(brainstorm.concept);
-      const res = await callGemini(apiKey, sys, user, 0.75, 8192);
+      const res = await callLLM(sys, user);
 
       const data = parseModelJsonObject(res);
       if (data && (data.conflict != null || data.characters != null || data.outline != null)) {

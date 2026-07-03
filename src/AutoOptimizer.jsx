@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { Modal } from './Modals';
 import { useNovel } from './context';
-import { callGemini, isClaudeReady } from './api';
+import { callLLM, isClaudeReady } from './api';
 import { buildSystemPrompt, buildUserMessage } from './prompts';
 import { toast } from './Toast';
 
@@ -186,7 +186,7 @@ function applyChange(proposal, chars, scene) {
 // ─────────────────────────────────────────────────────────────────────
 export function AutoOptimizerModal({ onClose }) {
   const { state, dispatch } = useNovel();
-  const { apiKey, characters, acts, relationships, lorebook, currentSceneId } = state;
+  const { characters, acts, relationships, lorebook, currentSceneId } = state;
 
   const scene = acts.flatMap(a => a.scenes).find(s => s.sceneId === currentSceneId);
   const act = acts.find(a => a.actId === scene?.actId);
@@ -210,7 +210,6 @@ export function AutoOptimizerModal({ onClose }) {
 
   // ── Run optimization loop ────────────────────────────────────────
   const start = async () => {
-    const key = apiKey.trim();
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
     if (!scene) { toast.warn('請先在左側選擇一個場景'); return; }
     if (!targetCharId) { toast.warn('請選擇目標角色'); return; }
@@ -257,7 +256,7 @@ export function AutoOptimizerModal({ onClose }) {
           const { system: aSys, user: aUser } = buildAgentPrompts(
             goal, experiments, workingChars, workingScene,
           );
-          const raw = await callGemini(key, aSys, aUser, 0.7);
+          const raw = await callLLM(aSys, aUser);
           proposal = parseJSON(raw);
         } else if (iter > 1 && pendingProposal) {
           // 後續迭代：直接使用上一輪合併回應中的 next_proposal（省 1 次 API 呼叫）
@@ -308,7 +307,7 @@ export function AutoOptimizerModal({ onClose }) {
           act,
           history: historyWithNarrator,
         });
-        const generated = await callGemini(key, sys, usr, 0.9);
+        const generated = await callLLM(sys, usr);
         const fullGenerated = narratorInject
           ? `【注入旁白】${narratorInject}\n\n${generated}`
           : generated;
@@ -322,7 +321,7 @@ export function AutoOptimizerModal({ onClose }) {
           const { system: jSys, user: jUser } = buildJudgePrompts(
             goal, fullGenerated, targetChar, workingScene,
           );
-          const judgeRaw = await callGemini(key, jSys, jUser, 0.3);
+          const judgeRaw = await callLLM(jSys, jUser);
           judgment = parseJSON(judgeRaw) ?? { score: 5, feedback: '評分解析失敗', issues: [], suggestions: [] };
         } else {
           // 合併呼叫：評分 + 同時提出下一輪建議（省 1 次 API call）
@@ -330,7 +329,7 @@ export function AutoOptimizerModal({ onClose }) {
             goal, fullGenerated, targetChar, workingScene,
             experiments, workingChars, workingScene,
           );
-          const combinedRaw = await callGemini(key, cSys, cUser, 0.4);
+          const combinedRaw = await callLLM(cSys, cUser);
           const combined = parseJSON(combinedRaw) ?? { score: 5, feedback: '評分解析失敗', issues: [], suggestions: [] };
           judgment = combined;
           pendingProposal = combined.next_proposal ?? null;
