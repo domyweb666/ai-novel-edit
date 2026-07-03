@@ -30,10 +30,3 @@ server/.venv/
 
 # Electron build output
 release/
-
-# stray build/lint logs (throwaway)
-build3.txt
-build_err.txt
-lint.txt
-lint3.txt
-lint_utf8.txt

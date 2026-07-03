@@ -135,7 +135,6 @@ const INITIAL = {
     outline: '',
     conflict: '',
     characters: '',
-    conflict: '',
   },
   loreMode: 'rag', // 'rag' (Vector, 省 token) or 'auto' (Full，全量注入)
 };

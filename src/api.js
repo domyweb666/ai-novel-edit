@@ -4,10 +4,9 @@ import { IMAGE_PROMPT_SYSTEM } from './prompts';
  * 文字生成 → 本機 Python 後端 → Claude 訂閱（claude CLI），不耗 API key。
  * Embedding（RAG）與生圖 → 仍直接打 Google Gemini，需要 Gemini key。
  *
- * 對外維持原本的函式名（callGemini / callGeminiStream / callGeminiCached /
- * callGeminiStreamCached）與簽章——第一個 apiKey 參數對 Claude 無用，保留以免
- * 改動所有呼叫端。temperature / maxOutputTokens 同理保留但不再生效（Agent SDK
- * 走 CLI，不暴露這些旋鈕）。
+ * 文字生成對外介面：callLLM / callLLMStream / callLLMCached，簽章一律 (system, prompt)。
+ * Agent SDK 走 CLI，不暴露 temperature / maxOutputTokens，所以這裡也不收這些參數。
+ * Cached 版語意上區分「穩定 system」與「易變 prompt」，方便未來接 prompt caching。
  */
 
 // ── 本機後端設定 ─────────────────────────────────────────────
@@ -101,21 +100,17 @@ async function* backendStream(system, prompt, model, history) {
   }
 }
 
-// ── 對外維持原簽章（文字生成全部改走 Claude 訂閱）──────────────
-export async function callGemini(_apiKey, systemPrompt, userMsg, _temp, _maxOutputTokens) {
-  return backendGenerate(systemPrompt, userMsg);
+// ── 文字生成（全部改走 Claude 訂閱）─────────────────────────────
+export async function callLLM(system, prompt) {
+  return backendGenerate(system, prompt);
 }
 
-export async function* callGeminiStream(_apiKey, systemPrompt, userMsg, _temp) {
-  yield* backendStream(systemPrompt, userMsg);
+export async function* callLLMStream(system, prompt) {
+  yield* backendStream(system, prompt);
 }
 
-export async function callGeminiCached(_apiKey, stablePrompt, volatileMsg, _temp) {
-  return backendGenerate(stablePrompt, volatileMsg);
-}
-
-export async function* callGeminiStreamCached(_apiKey, stablePrompt, volatileMsg, _temp) {
-  yield* backendStream(stablePrompt, volatileMsg);
+export async function callLLMCached(stableSystem, volatilePrompt) {
+  return backendGenerate(stableSystem, volatilePrompt);
 }
 
 // ── 以下維持 Google Gemini（Claude 不會做這兩件事）─────────────
@@ -184,9 +179,9 @@ const KIND_HINT = {
 };
 
 /**
- * 把中文劇情脈絡壓成一段英文 Imagen 提示。文字工作 → 走 Claude（callGemini 已改道）。
+ * 把中文劇情脈絡壓成一段英文 Imagen 提示。文字工作 → 走 Claude（callLLM）。
  */
-export async function buildEnglishImagePrompt(apiKey, kind, contextZh) {
+export async function buildEnglishImagePrompt(kind, contextZh) {
   const hint = KIND_HINT[kind] ?? KIND_HINT.moment;
   const user = `Illustration kind: ${kind}
 Visual direction: ${hint}
@@ -195,7 +190,7 @@ Story / scene context (may be Chinese or mixed):
 ${(contextZh || '').trim()}
 
 Output a single English paragraph: Imagen-ready prompt only. No quotes, no markdown, no labels.`;
-  const text = await callGemini(apiKey, IMAGE_PROMPT_SYSTEM, user, 0.5);
+  const text = await callLLM(IMAGE_PROMPT_SYSTEM, user);
   const cleaned = (text || '')
     .replace(/^```[\w]*\n?/i, '')
     .replace(/\n?```$/i, '')

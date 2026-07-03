@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, ArrowRight, Loader2, BookOpen, X, CheckCircle2 } from 'lucide-react';
 import { useNovelStore } from './store';
-import { callGemini, isClaudeReady } from './api';
+import { callLLM, isClaudeReady } from './api';
 import { parseModelJsonObject } from './jsonExtract';
 import { buildBrainstormSystemPrompt, buildBrainstormUserPrompt } from './prompts';
 import { toast } from './Toast';
@@ -14,7 +14,6 @@ const EXAMPLE_CHIPS = [
 ];
 
 export default function QuickStartModal({ onClose }) {
-  const apiKey = useNovelStore(s => s.apiKey);
   const store = useNovelStore();
 
   const [step, setStep] = useState(1);
@@ -42,7 +41,7 @@ export default function QuickStartModal({ onClose }) {
     try {
       const sys = buildBrainstormSystemPrompt();
       const user = buildBrainstormUserPrompt(concept);
-      const res = await callGemini(apiKey, sys, user, 0.75, 8192);
+      const res = await callLLM(sys, user);
 
       const data = parseModelJsonObject(res);
       if (data && (data.conflict != null || data.characters != null || data.outline != null)) {

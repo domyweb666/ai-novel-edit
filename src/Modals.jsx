@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { useNovel } from './context';
 import { useNovelStore } from './store';
-import { callGemini, isClaudeReady } from './api';
+import { callLLM, isClaudeReady } from './api';
 import { buildProsePrompts } from './prompts';
 import { PALETTE, getColor } from './colors';
 import RichTextEditor from './RichTextEditor';
@@ -307,7 +307,6 @@ export function CharactersModal({ onClose, onEditChar }) {
   ];
 
   const handleQuickCreate = async () => {
-    const key = state.apiKey?.trim();
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
     if (!quickName.trim()) { toast.warn('請輸入角色名稱'); return; }
     if (!quickDesc.trim()) { toast.warn('請輸入簡短描述'); return; }
@@ -315,7 +314,7 @@ export function CharactersModal({ onClose, onEditChar }) {
     try {
       const systemPrompt = '你是一個角色設計助手。根據以下名字和描述，生成完整角色設定。\n輸出純 JSON（不含 markdown），格式：\n{"background":"角色背景(2-3句)","corePersonality":"核心性格(1-2句)","currentState":"當前狀態(1句)","speakingStyle":"說話風格(1-2句)"}';
       const userPrompt = `名字：${quickName.trim()}\n描述：${quickDesc.trim()}`;
-      const raw = await callGemini(key, systemPrompt, userPrompt, 0.7);
+      const raw = await callLLM(systemPrompt, userPrompt);
       const jsonStr = raw.replace(/```json\s*/g, '').replace(/```\s*/g, '').trim();
       const fields = JSON.parse(jsonStr);
       // ADD_CHAR is synchronous in Zustand — we can read the new ID immediately
@@ -458,7 +457,7 @@ export function CharactersModal({ onClose, onEditChar }) {
 // ── Prose Converter Modal ─────────────────────────────────────────────
 export function ProseModal({ onClose }) {
   const { state, dispatch } = useNovel();
-  const { apiKey, acts, currentSceneId } = state;
+  const { acts, currentSceneId } = state;
 
   const currentScene = acts.flatMap(a => a.scenes).find(s => s.sceneId === currentSceneId);
   const currentAct = acts.find(a => a.actId === currentScene?.actId);
@@ -470,13 +469,12 @@ export function ProseModal({ onClose }) {
   const prose = currentScene?.proseOutput ?? '';
 
   const generate = async () => {
-    const key = apiKey.trim();
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
     if (!currentScene?.history.length) { toast.warn('場景尚無對話可轉化'); return; }
     setLoading(true);
     try {
       const { system, user } = buildProsePrompts(currentScene, currentAct, style);
-      const text = await callGemini(key, system, user, 0.85);
+      const text = await callLLM(system, user);
       dispatch({ type: 'SET_PROSE', sceneId: currentScene.sceneId, prose: text });
     } catch (e) {
       toast.error('轉化失敗：' + e.message);

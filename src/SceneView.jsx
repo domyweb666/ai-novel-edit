@@ -5,7 +5,7 @@ import {
   Image as ImageIcon, X, Download, BarChart3,
 } from 'lucide-react';
 import { useNovel } from './context';
-import { callGemini, callGeminiStream, callGeminiCached, buildEnglishImagePrompt, generateImagenImage, isClaudeReady } from './api';
+import { callLLM, callLLMCached, buildEnglishImagePrompt, generateImagenImage, isClaudeReady } from './api';
 import { useNovelStore } from './store';
 import RichTextEditor from './RichTextEditor';
 import {
@@ -186,7 +186,7 @@ const SceneView = forwardRef(function SceneView(
       setImgLoading(true);
       try {
         const ctx = buildImageContextZh(currentScene, currentAct, pcs);
-        const en = await buildEnglishImagePrompt(key, kind, ctx);
+        const en = await buildEnglishImagePrompt(kind, ctx);
         const aspectRatio = kind === 'character' ? '3:4' : '16:9';
         const dataUrl = await generateImagenImage(key, en, { aspectRatio });
         setImgModal({ dataUrl, kind, promptEn: en });
@@ -228,7 +228,7 @@ const SceneView = forwardRef(function SceneView(
       const volatileCtx = buildVolatileContext({ scene: sceneInput, act: currentAct });
       const user = buildUserMessage({ char, scene: sceneInput, act: currentAct, history: historyInput });
       const fullUser = volatileCtx + '\n\n' + user;
-      const text = await callGeminiCached(key, stablePrompt, fullUser);
+      const text = await callLLMCached(stablePrompt, fullUser);
       return text || '（角色沉默不語……）';
     } catch (e) {
       toast.error('生成失敗：' + e.message);
@@ -271,7 +271,7 @@ const SceneView = forwardRef(function SceneView(
       const user = buildUserMessage({ char, scene: sceneInput, act: currentAct, history: historyInput });
       const fullUser = volatileCtx + '\n\n' + user;
 
-      const fullText = (await callGeminiCached(key, stablePrompt, fullUser)).trim();
+      const fullText = (await callLLMCached(stablePrompt, fullUser)).trim();
       if (!fullText) {
         toast.warn('生成結果為空（模型未回傳文字）。請再試一次，或檢查場景／在場角色設定。');
         return;
@@ -299,7 +299,6 @@ const SceneView = forwardRef(function SceneView(
 
   const runAuto = async () => {
     if (!ensureSceneWritable()) return;
-    const key = apiKey.trim();
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
     if (!currentScene) return;
     const actors = presentChars;
@@ -592,12 +591,11 @@ const SceneView = forwardRef(function SceneView(
 
   // ── AI character state reflection ───────────────────────────────
   const reflectState = async (char) => {
-    const key = apiKey.trim();
     if (!isClaudeReady() || !currentScene?.history.length) return;
     setReflecting(char.id);
     try {
       const { system, user } = buildReflectionPrompts(char, currentScene, currentAct);
-      const newState = await callGemini(key, system, user, 0.7);
+      const newState = await callLLM(system, user);
       if (newState) {
         dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: newState } });
       }
@@ -610,7 +608,6 @@ const SceneView = forwardRef(function SceneView(
 
   // ── AI memory consolidation (summarise past scene for a character) ──
   const consolidateMemory = async (char) => {
-    const key = apiKey.trim();
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
 
     // Find all past scenes the character has memories for (not current scene)
@@ -627,7 +624,7 @@ const SceneView = forwardRef(function SceneView(
     try {
       for (const mem of pastMems) {
         const { system, user } = buildMemorySummaryPrompts(char, mem);
-        const summary = await callGemini(key, system, user, 0.6);
+        const summary = await callLLM(system, user);
         if (summary) {
           dispatch({ type: 'UPDATE_MEM_SUMMARY', charId: char.id, sceneId: mem.sceneId, summary });
           count++;
@@ -666,7 +663,7 @@ const SceneView = forwardRef(function SceneView(
     setCompressing(true);
     try {
       const { system, user } = buildHandoffPrompts(currentScene, currentAct);
-      const summary = await callGemini('', system, user, 0.4);
+      const summary = await callLLM(system, user);
       if (summary && summary.trim()) {
         useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary.trim());
         toast.success('本章進度小抄已更新：之後續寫會記得前面的劇情。');
@@ -682,13 +679,12 @@ const SceneView = forwardRef(function SceneView(
 
   // ── Relationship auto-evolution by current scene ────────────────────
   const evolveRelationships = async () => {
-    const key = apiKey.trim();
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
     if (!currentScene?.history?.length) { toast.warn('此場景尚無對話可分析'); return; }
     setEvolvingRel(true);
     try {
       const { system, user } = buildRelationshipEvolutionPrompts(currentScene, characters, relationships);
-      const raw = await callGemini(key, system, user, 0.4);
+      const raw = await callLLM(system, user);
       const parsed = parseJSONSafe(raw);
       const updates = Array.isArray(parsed?.updates) ? parsed.updates : [];
       if (!updates.length) {
@@ -718,7 +714,6 @@ const SceneView = forwardRef(function SceneView(
 
   // ── End current act: batch reflect all involved characters ──────────
   const endCurrentAct = async () => {
-    const key = apiKey.trim();
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
     if (!currentAct) return;
     if (!window.confirm(`要結束「${currentAct.title}」並批次更新本幕角色狀態嗎？`)) return;
@@ -736,7 +731,7 @@ const SceneView = forwardRef(function SceneView(
       let count = 0;
       for (const char of involved) {
         const { system, user } = buildActBatchReflectionPrompts(char, currentAct, actScenes);
-        const nextState = await callGemini(key, system, user, 0.65);
+        const nextState = await callLLM(system, user);
         if (nextState?.trim()) {
           dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: nextState.trim() } });
           count++;

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Sparkles, Wand2 } from 'lucide-react';
 import { Modal } from './Modals';
 import { useNovel } from './context';
-import { callGemini, isClaudeReady } from './api';
+import { callLLM, isClaudeReady } from './api';
 import { toast } from './Toast';
 
 function parseJSONSafe(raw) {
@@ -16,7 +16,7 @@ function parseJSONSafe(raw) {
 
 export function CharacterCoachModal({ onClose }) {
   const { state, dispatch } = useNovel();
-  const { apiKey, characters } = state;
+  const { characters } = state;
   const [charId, setCharId] = useState(characters[0]?.id ?? '');
   const [brief, setBrief] = useState('');
   const [loading, setLoading] = useState(false);
@@ -25,7 +25,6 @@ export function CharacterCoachModal({ onClose }) {
   const char = useMemo(() => characters.find(c => c.id === charId), [characters, charId]);
 
   const generate = async () => {
-    const key = apiKey.trim();
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
     if (!char) { toast.warn('請先選擇角色'); return; }
     if (!brief.trim()) { toast.warn('請先輸入你想討論的角色方向'); return; }
@@ -57,7 +56,7 @@ export function CharacterCoachModal({ onClose }) {
 ${brief}
 
 請輸出 JSON：`;
-      const raw = await callGemini(key, system, user, 0.8);
+      const raw = await callLLM(system, user);
       const parsed = parseJSONSafe(raw);
       if (!parsed) {
         toast.error('AI 回傳格式無法解析，請再試一次。');
