@@ -18,6 +18,7 @@ import {
   buildActBatchReflectionPrompts,
   buildImageContextZh,
   buildHandoffPrompts,
+  buildConsistencyCheckPrompts,
   visibleHistory,
 } from './prompts';
 import { RAG_TOPK } from './constants';
@@ -163,6 +164,9 @@ const SceneView = forwardRef(function SceneView(
   // 單一視角：空 = 全體聽得到；非空 = 只有這些角色（＋發話者）聽得到（悄悄話／內心 OS）
   const [audienceIds, setAudienceIds] = useState([]);
   const [autoReflectUI, setAutoReflectUI] = useState(isAutoReflectOn());
+  const [checkingConsistency, setCheckingConsistency] = useState(false);
+  const [flaggedMsgs, setFlaggedMsgs] = useState({}); // { [msgId]: issues[] }
+  const [actRunning, setActRunning] = useState(false); // book-level 自動編排本幕
   // Auto-collapse config when scene already has setting & characters filled in
   const sceneReady = rawCurrentScene?.setting?.trim() && (rawCurrentScene?.presentCharacterIds ?? []).length > 0;
   const [configOpen, setConfigOpen] = useState(!sceneReady);
@@ -436,6 +440,125 @@ const SceneView = forwardRef(function SceneView(
 
   const stopAuto = () => {
     autoStopRef.current = true;
+  };
+
+  // 為「指定場景」生一句（book-level 編排會跨多個場景，不能只綁 currentScene）
+  const genLineForScene = async (char, scene, act, history) => {
+    const key = apiKey.trim();
+    const relevantLore = await resolveLore({ key, loreMode, lorebook, scene, history });
+    const stablePrompt = buildStableSystemPrompt({ char, characters, relationships, lorebook: relevantLore, scene, loreMode, history });
+    const volatileCtx = buildVolatileContext({ scene, act });
+    const user = buildUserMessage({ char, scene, act, history });
+    const text = await callLLMCached(stablePrompt, volatileCtx + '\n\n' + user);
+    return (text || '').trim();
+  };
+
+  // Book-level 自動編排：從當前場景起，連續推演本幕剩餘場景 →壓縮進度 →帶入下一場
+  const runActAuto = async () => {
+    if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
+    if (!currentAct || !currentScene) return;
+    const rounds = Math.max(1, Math.min(20, Number(autoRounds) || 1));
+    if (!window.confirm(`自動連續推演「${currentAct.title}」從目前場景起的所有場景？\n每場跑 ${rounds} 輪，跑完自動壓縮進度並帶入下一場。可隨時按停止。`)) return;
+
+    autoStopRef.current = false;
+    setActRunning(true);
+    setAutoRunning(true);
+    setGenerating(true);
+    try {
+      const actId = currentAct.actId;
+      const sceneOrder = currentAct.scenes.map(s => s.sceneId);
+      const startIdx = Math.max(0, sceneOrder.indexOf(currentScene.sceneId));
+
+      for (let si = startIdx; si < sceneOrder.length; si++) {
+        if (autoStopRef.current) break;
+        const freshAct = useNovelStore.getState().acts.find(a => a.actId === actId);
+        const sc = freshAct?.scenes.find(x => x.sceneId === sceneOrder[si]);
+        if (!sc || sc.canonLocked) continue;
+        const actors = characters.filter(c => (sc.presentCharacterIds ?? []).includes(c.id));
+        if (!actors.length) continue;
+
+        dispatch({ type: 'SELECT_SCENE', actId, sceneId: sc.sceneId });
+
+        let virtualHistory = [...(sc.history ?? [])];
+        for (let i = 0; i < rounds; i++) {
+          if (autoStopRef.current) break;
+          const actor = autoMode === 'random'
+            ? actors[Math.floor(Math.random() * actors.length)]
+            : actors[i % actors.length];
+          setGeneratingId(actor.id);
+          let text;
+          try { text = await genLineForScene(actor, sc, freshAct, virtualHistory); }
+          catch (e) { toast.error('生成失敗：' + e.message); autoStopRef.current = true; break; }
+          if (!text) break;
+          const msg = { id: `${Date.now()}_${si}_${i}`, speakerId: actor.id, speakerName: actor.name, text, isNarrator: false };
+          virtualHistory = [...virtualHistory, msg];
+          dispatch({ type: 'ADD_MSG', sceneId: sc.sceneId, message: msg });
+          await new Promise(r => setTimeout(r, 200));
+        }
+
+        if (autoStopRef.current) break;
+        // 壓縮本場進度並橋接到下一場
+        try {
+          const { system, user } = buildHandoffPrompts({ ...sc, history: virtualHistory }, freshAct);
+          const summary = await callLLM(system, user);
+          if (summary?.trim()) {
+            useNovelStore.getState().setSceneHandoff(sc.sceneId, summary.trim(), virtualHistory.length);
+            const nextId = sceneOrder[si + 1];
+            if (nextId) useNovelStore.getState().setSceneIncoming(nextId, summary.trim());
+          }
+        } catch (e) { console.warn('act-auto handoff failed', e); }
+      }
+      toast.success('本幕自動編排結束。');
+    } finally {
+      setGenerating(false);
+      setGeneratingId(null);
+      setAutoRunning(false);
+      setActRunning(false);
+    }
+  };
+
+  // 手動把上一場的進度帶進本場「前情提要」（換場不失憶）
+  const bridgeFromPrev = () => {
+    if (!currentScene) return;
+    const allScenes = acts.flatMap(a => a.scenes);
+    const idx = allScenes.findIndex(s => s.sceneId === currentScene.sceneId);
+    const prev = idx > 0 ? allScenes[idx - 1] : null;
+    if (!prev) { toast.info('這是第一場，沒有上一場可帶入。'); return; }
+    let ctx = (prev.handoffSummary || '').trim();
+    if (!ctx) {
+      ctx = (prev.history ?? []).slice(-8)
+        .map(m => (m.isNarrator ? `[事件] ${m.text}` : `${m.speakerName}：${m.text}`)).join('\n');
+    }
+    if (!ctx) { toast.info('上一場沒有可帶入的內容（可先在上一場壓縮進度）。'); return; }
+    useNovelStore.getState().setSceneIncoming(currentScene.sceneId, ctx);
+    toast.success(`已把「${prev.title}」的進度帶入本場前情提要。`);
+  };
+
+  // 輕量一致性檢查：檢查最新一句角色發言是否矛盾/穿幫，命中就標紅（不自動改）
+  const consistencyCheckLast = async () => {
+    if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
+    const hist = currentScene?.history ?? [];
+    const last = [...hist].reverse().find(m => !m.isNarrator);
+    if (!last) { toast.info('沒有可檢查的角色發言。'); return; }
+    const char = characters.find(c => c.id === last.speakerId);
+    if (!char) { toast.info('找不到這句的角色設定。'); return; }
+    setCheckingConsistency(true);
+    try {
+      const { system, user } = buildConsistencyCheckPrompts(char, last.text, currentScene);
+      const raw = await callLLM(system, user);
+      const data = parseJSONSafe(raw);
+      if (data && data.ok === false && Array.isArray(data.issues) && data.issues.length) {
+        setFlaggedMsgs(prev => ({ ...prev, [last.id]: data.issues }));
+        toast.warn(`可能有連續性問題：${data.issues[0]}`);
+      } else {
+        setFlaggedMsgs(prev => { const n = { ...prev }; delete n[last.id]; return n; });
+        toast.success('最新一句沒有明顯矛盾或穿幫。');
+      }
+    } catch (e) {
+      toast.error('一致性檢查失敗：' + e.message);
+    } finally {
+      setCheckingConsistency(false);
+    }
   };
 
   const ensureSceneWritable = () => {
@@ -955,6 +1078,9 @@ const SceneView = forwardRef(function SceneView(
                     {audienceLabel(msg) && (
                       <span className="shrink-0 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600">{audienceLabel(msg)}</span>
                     )}
+                    {flaggedMsgs[msg.id] && (
+                      <span className="shrink-0 cursor-help rounded-full bg-red-500/10 px-2 py-0.5 text-[11px] text-red-600" title={flaggedMsgs[msg.id].join('；')}>⚠ 可能矛盾</span>
+                    )}
                   </span>
                   <div className="flex shrink-0 flex-col items-end gap-1">
                     {editingMsgId !== msg.id && (
@@ -1337,6 +1463,16 @@ const SceneView = forwardRef(function SceneView(
                     className="rounded-lg bg-red-500/10 border border-red-500/30 px-4 py-1.5 text-[13px] font-bold uppercase tracking-wider text-red-600 transition-all hover:bg-red-500/20"
                   >
                     停止推演
+                  </button>
+                )}
+                {!autoRunning && (
+                  <button
+                    onClick={runActAuto}
+                    disabled={generating || endingAct || evolvingRel || currentScene.canonLocked}
+                    title="從目前場景起，連續推演本幕剩餘場景；每場跑完自動壓縮進度並帶入下一場（往「寫完一整幕」邁進）"
+                    className="rounded-lg border border-emerald-500/30 bg-emerald-50 px-4 py-1.5 text-[13px] font-bold uppercase tracking-wider text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-400 dark:hover:bg-emerald-900/40"
+                  >
+                    {actRunning ? '本幕編排中…' : '自動寫本幕'}
                   </button>
                 )}
               </div>
@@ -1774,6 +1910,26 @@ const SceneView = forwardRef(function SceneView(
                 {currentScene.handoffSummary ? '更新進度小抄' : '壓縮本章進度'}
               </button>
 
+              {/* 跨場景交接：把上一場進度帶進本場前情提要 */}
+              <button
+                onClick={bridgeFromPrev}
+                className="flex items-center gap-1 text-[13px] text-[var(--on-surface-variant)] transition-colors hover:text-[var(--primary-to)] dark:hover:text-[var(--ds-primary-fg)]"
+                title="把上一場的進度帶進本場「前情提要」，換場不失憶"
+              >
+                <Link2 size={11} /> 帶入前場進度
+              </button>
+
+              {/* 輕量一致性檢查（命中標紅，不自動改）*/}
+              <button
+                onClick={consistencyCheckLast}
+                disabled={checkingConsistency || !(currentScene.history ?? []).length}
+                className="flex items-center gap-1 text-[13px] text-[var(--on-surface-variant)] transition-colors hover:text-amber-600 disabled:opacity-40"
+                title="檢查最新一句是否與人設／已知事實／本章進度矛盾或穿幫（單一視角穿幫）；命中會標紅，不會自動改"
+              >
+                {checkingConsistency ? <Sparkles size={11} className="animate-spin text-amber-600" /> : <Flag size={11} />}
+                一致性檢查
+              </button>
+
               {/* Relationship evolution (expert only) */}
               {isExpertMode && (
               <button
@@ -2023,6 +2179,20 @@ function SceneConfig({ scene, characters, dispatch, open, onToggle, act, variant
               />
             </div>
           </div>
+          <div className="sm:col-span-2">
+            <div className="flex items-center gap-2 mb-2 px-1">
+              <span className="w-1 h-3 bg-stone-300 dark:bg-stone-700 rounded-full" />
+              <label className="text-sm text-stone-500 font-bold uppercase tracking-widest leading-none">前情提要（換場帶入，會注入角色）</label>
+            </div>
+            <textarea
+              value={scene.incomingContext ?? ''}
+              onChange={e => upd('incomingContext', e.target.value)}
+              rows={3}
+              placeholder="上一場的收尾／角色記得的前情。新場景會自動帶入上一場的進度小抄；也可用下方工具列『帶入前場進度』重新拉取。留空則不注入。"
+              className="w-full resize-none rounded-2xl border border-stone-200 bg-white/40 px-4 py-3 text-sm leading-relaxed text-stone-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-stone-800 dark:bg-stone-900/40 dark:text-stone-300"
+            />
+          </div>
+
           <div className="sm:col-span-2">
             <div className="flex items-center justify-between mb-2 px-1">
               <label className="text-sm text-stone-500 block uppercase tracking-wider font-bold">

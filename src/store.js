@@ -303,7 +303,11 @@ export const useNovelStore = create(
 
       // Scenes
       addScene: (actId) => set((state) => {
-        const scene = mkScene(actId);
+        // 跨場景交接：新場景自動帶入該幕上一場的進度小抄當「前情提要」，往「寫完一本書」邁進
+        const targetAct = state.acts.find(a => a.actId === actId);
+        const prev = targetAct?.scenes?.[targetAct.scenes.length - 1];
+        const incoming = prev?.handoffSummary?.trim() || '';
+        const scene = mkScene(actId, incoming ? { incomingContext: incoming } : {});
         return {
           acts: state.acts.map(a => a.actId === actId ? { ...a, scenes: [...a.scenes, scene] } : a),
           currentActId: actId,

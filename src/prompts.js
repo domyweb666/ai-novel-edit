@@ -385,6 +385,40 @@ ${histText || '（無）'}
   return { system, user };
 }
 
+// ── 輕量一致性檢查（生成後校驗，命中標紅，不自動改）───────────────────────────
+/**
+ * 檢查某角色的一句發言，是否和他的設定/已知事實/本章進度矛盾，
+ * 或洩漏了他「不該知道」的資訊（上帝視角穿幫）。只標問題，不改稿。
+ */
+export function buildConsistencyCheckPrompts(char, msgText, scene) {
+  const system = `你是小說連續性審查員。判斷角色「${char.name}」的這句發言，是否有以下問題：
+① 和他的核心性格／已知事實／本章進度自相矛盾；
+② 洩漏了他這個「單一視角」角色不該知道的資訊（上帝視角穿幫）；
+③ 明顯 OOC（脫離人設）。
+輸出純 JSON：{"ok":true 或 false,"issues":["具體問題（引用哪裡矛盾）"]}
+只挑真正的矛盾或穿幫，用字風格不算問題。沒問題就 {"ok":true,"issues":[]}。`;
+
+  const facts = [
+    ...(char.knownFacts ?? []).map(x => `確定知道：${x}`),
+    ...(char.falseBeliefs ?? []).map(x => `誤以為真：${x}`),
+    ...(char.secretFacts ?? []).map(x => `隱藏秘密：${x}`),
+  ].join('\n');
+
+  const user = `角色：${char.name}
+核心性格：${char.corePersonality || '（未設定）'}
+當前狀態：${char.currentState || '（未設定）'}
+私有知識：
+${facts || '（無）'}
+本章進度小抄：${scene.handoffSummary || '（無）'}
+
+他剛說的這句：
+${msgText}
+
+請輸出 JSON：`;
+
+  return { system, user };
+}
+
 // ── 關係矩陣自動演化（單場景）───────────────────────────────────────────────
 export function buildRelationshipEvolutionPrompts(scene, characters, relationships) {
   const present = characters.filter(c => scene.presentCharacterIds.includes(c.id));
