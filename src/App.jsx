@@ -4,7 +4,8 @@ import {
   Zap, Moon, Sun, ScrollText, PanelLeft, PanelLeftClose, MessageSquare,
   Users, Key, BookOpen, Network, Lightbulb, Menu,
 } from 'lucide-react';
-import { NovelProvider, useNovel } from './context';
+import { NovelProvider, dispatch } from './context';
+import { useNovelStore } from './store';
 import Sidebar from './Sidebar';
 import SceneView from './SceneView';
 import {
@@ -53,8 +54,9 @@ function MenuBtn({ icon, label, onClick, danger }) {
 }
 
 function AppInner() {
-  const { state, dispatch } = useNovel();
-  const { apiKey, novelTitle } = state;
+  // 只訂閱 render 真正用到的欄位，避免串流/打字時整個 App 跟著重繪。
+  const apiKey = useNovelStore(s => s.apiKey);
+  const novelTitle = useNovelStore(s => s.novelTitle);
 
   const [viewMode, setViewMode] = useState('scene'); // 'scene' | 'storyboard'
   const [modal, setModal] = useState(null);
@@ -132,9 +134,10 @@ function AppInner() {
 
   // Show Quick Start wizard when project appears empty
   useEffect(() => {
-    const acts = state.acts || [];
+    const snapshot = useNovelStore.getState();
+    const acts = snapshot.acts || [];
     const firstScene = acts[0]?.scenes?.[0];
-    const isEmpty = state.novelTitle === '我的小說'
+    const isEmpty = snapshot.novelTitle === '我的小說'
       && firstScene
       && (!firstScene.history || firstScene.history.length === 0);
     if (isEmpty) {
@@ -148,7 +151,7 @@ function AppInner() {
   };
 
   const saveJSON = () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(useNovelStore.getState(), null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -159,7 +162,7 @@ function AppInner() {
   };
 
   const exportProjectMarkdown = mode => {
-    const md = buildFullProjectMarkdown(state, mode);
+    const md = buildFullProjectMarkdown(useNovelStore.getState(), mode);
     const safe = (novelTitle || '小說').replace(/[\\/:*?"<>|]/g, '_');
     const blob = new Blob([md], { type: 'text/markdown; charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -172,7 +175,7 @@ function AppInner() {
   };
 
   const exportProjectWord = mode => {
-    exportFullProjectWord(state, mode);
+    exportFullProjectWord(useNovelStore.getState(), mode);
   };
 
   const loadNovel = e => {

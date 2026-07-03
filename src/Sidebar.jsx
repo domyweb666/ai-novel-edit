@@ -3,15 +3,18 @@ import {
   ChevronRight, ChevronDown, Film, BookMarked,
   Plus, Trash2, Edit2, GripVertical, Crown,
 } from 'lucide-react';
-import { useNovel } from './context';
+import { dispatch } from './context';
+import { useNovelStore } from './store';
 
 // ── drag-and-drop helpers ─────────────────────────────────────────────
 const DND_ACT   = 'dnd/act';
 const DND_SCENE = 'dnd/scene';
 
 export default function Sidebar({ embedded = false }) {
-  const { state, dispatch } = useNovel();
-  const { acts, novelTitle, currentSceneId } = state;
+  // 只訂閱側欄真正用到的三個切片，串流/打字時不再跟著整包重繪。
+  const acts = useNovelStore(s => s.acts);
+  const novelTitle = useNovelStore(s => s.novelTitle);
+  const currentSceneId = useNovelStore(s => s.currentSceneId);
 
   const [expanded, setExpanded] = useState(() => {
     const m = {};
