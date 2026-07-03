@@ -591,13 +591,13 @@ export function buildBrainstormSystemPrompt() {
 
 請根據作者提供的概念，生成以下內容：
 1. 核心衝突 (Primary Conflict)：定義故事最核心的動力。
-2. 角色設定 (Key Characters)：提供 2-3 位核心角色，包含姓名、背景與核心性格。
+2. 角色設定 (Key Characters)：提供 2-3 位核心角色，包含姓名、背景、核心性格，以及「單一視角」需要的私有知識（各給 1-2 條：確定知道的事、不會說的秘密、誤以為為真的事）。
 3. 劇情大綱 (Plot Outline)：將故事分為「三幕式結構」(或起承轉合)，並在每一幕下列出 2-3 個關鍵場景 (Scenes)。
 
 請使用 JSON 格式回傳，結構如下（僅輸出此一 JSON 物件，勿加 markdown 或說明文字）：
 {
   "conflict": "...",
-  "characters": [{ "name": "...", "background": "...", "personality": "..." }],
+  "characters": [{ "name": "...", "background": "...", "personality": "...", "knownFacts": ["..."], "secretFacts": ["..."], "falseBeliefs": ["..."] }],
   "outline": [
     { "actTitle": "第一幕：...", "scenes": [{ "title": "...", "plotGoal": "...", "setting": "..." }] }
   ]

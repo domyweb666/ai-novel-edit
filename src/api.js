@@ -1,4 +1,12 @@
 import { IMAGE_PROMPT_SYSTEM } from './prompts';
+import { LLM_TIMEOUT_MS, EMBED_TIMEOUT_MS, IMAGE_TIMEOUT_MS } from './constants';
+
+/** 建一個帶逾時的 AbortController，回傳 signal 與清除函式 */
+function withTimeout(ms) {
+  const ctrl = new AbortController();
+  const id = setTimeout(() => ctrl.abort(), ms);
+  return { signal: ctrl.signal, clear: () => clearTimeout(id) };
+}
 
 /**
  * 文字生成 → 本機 Python 後端 → Claude 訂閱（claude CLI），不耗 API key。
@@ -52,51 +60,75 @@ export async function checkClaude() {
 }
 
 async function backendGenerate(system, prompt, model) {
-  const res = await fetch(`${BACKEND}/generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ system, prompt, model: model || currentModel() }),
-  });
-  if (!res.ok) {
-    const t = await res.text().catch(() => '');
-    throw new Error(`後端錯誤 ${res.status}: ${t.slice(0, 160)}`);
+  const t = withTimeout(LLM_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${BACKEND}/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ system, prompt, model: model || currentModel() }),
+      signal: t.signal,
+    });
+    if (!res.ok) {
+      const tx = await res.text().catch(() => '');
+      throw new Error(`後端錯誤 ${res.status}: ${tx.slice(0, 160)}`);
+    }
+    const d = await res.json();
+    return (d.text || '').trim();
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error(`生成逾時（超過 ${Math.round(LLM_TIMEOUT_MS / 1000)} 秒無回應）。請重試，或縮短場景／對話長度。`);
+    throw e;
+  } finally {
+    t.clear();
   }
-  const d = await res.json();
-  return (d.text || '').trim();
 }
 
 async function* backendStream(system, prompt, model, history) {
-  const res = await fetch(`${BACKEND}/stream`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ system, prompt, model: model || currentModel(), history }),
-  });
-  if (!res.ok) {
-    const t = await res.text().catch(() => '');
-    throw new Error(`後端錯誤 ${res.status}: ${t.slice(0, 160)}`);
-  }
+  // 串流用「閒置逾時」：每收到一段就重置計時，長輸出不會被誤砍，但真的卡住會中止。
+  const ctrl = new AbortController();
+  let idle = setTimeout(() => ctrl.abort(), LLM_TIMEOUT_MS);
+  const bump = () => { clearTimeout(idle); idle = setTimeout(() => ctrl.abort(), LLM_TIMEOUT_MS); };
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const parts = buffer.split(/\n\n/);
-    buffer = parts.pop() || '';
-    for (const part of parts) {
-      const line = part.trim();
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-      let obj;
-      try { obj = JSON.parse(payload); } catch { continue; }
-      if (obj.error) throw new Error(obj.error);
-      if (obj.text) yield obj.text;
+  let res;
+  try {
+    res = await fetch(`${BACKEND}/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ system, prompt, model: model || currentModel(), history }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const t = await res.text().catch(() => '');
+      throw new Error(`後端錯誤 ${res.status}: ${t.slice(0, 160)}`);
     }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bump();
+      buffer += decoder.decode(value, { stream: true });
+
+      const parts = buffer.split(/\n\n/);
+      buffer = parts.pop() || '';
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        let obj;
+        try { obj = JSON.parse(payload); } catch { continue; }
+        if (obj.error) throw new Error(obj.error);
+        if (obj.text) yield obj.text;
+      }
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error(`串流逾時（超過 ${Math.round(LLM_TIMEOUT_MS / 1000)} 秒無新內容）。請重試，或縮短輸入。`);
+    throw e;
+  } finally {
+    clearTimeout(idle);
   }
 }
 
@@ -126,14 +158,24 @@ export async function getEmbedding(apiKey, text) {
   if (!text || !text.trim()) return [];
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=${apiKey}`;
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: 'models/text-embedding-004',
-      content: { parts: [{ text }] },
-    }),
-  });
+  const t = withTimeout(EMBED_TIMEOUT_MS);
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'models/text-embedding-004',
+        content: { parts: [{ text }] },
+      }),
+      signal: t.signal,
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error('向量檢索逾時，已略過本次 RAG。');
+    throw e;
+  } finally {
+    t.clear();
+  }
 
   if (!response.ok) {
     const err = await response.text();
@@ -212,21 +254,31 @@ export async function generateImagenImage(apiKey, promptEn, options = {}) {
     personGeneration = 'allow_adult',
   } = options;
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:predict`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey.trim(),
-    },
-    body: JSON.stringify({
-      instances: [{ prompt: String(promptEn || '').slice(0, 2000) }],
-      parameters: {
-        sampleCount,
-        aspectRatio,
-        personGeneration,
+  const t = withTimeout(IMAGE_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey.trim(),
       },
-    }),
-  });
+      body: JSON.stringify({
+        instances: [{ prompt: String(promptEn || '').slice(0, 2000) }],
+        parameters: {
+          sampleCount,
+          aspectRatio,
+          personGeneration,
+        },
+      }),
+      signal: t.signal,
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error(`生圖逾時（超過 ${Math.round(IMAGE_TIMEOUT_MS / 1000)} 秒）。請重試。`);
+    throw e;
+  } finally {
+    t.clear();
+  }
   let data = {};
   try {
     data = await res.json();

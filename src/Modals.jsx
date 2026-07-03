@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import {
   X, Plus, Trash2, Copy, Check, Loader, BookOpen,
-  Save, Brain, User, Eye, EyeOff,
+  Save, Brain, User, Eye, EyeOff, Image as ImageIcon, Crown, Download, Sparkles,
 } from 'lucide-react';
 import { useNovel } from './context';
 import { useNovelStore } from './store';
-import { callLLM, isClaudeReady } from './api';
-import { buildProsePrompts } from './prompts';
+import { callLLM, callLLMStream, isClaudeReady, buildEnglishImagePrompt, generateImagenImage } from './api';
+import { buildProsePrompts, buildProseChunkPrompts, buildCharImageContextZh } from './prompts';
+import { PROSE_CHUNK_THRESHOLD, PROSE_CHUNK_SIZE } from './constants';
+import { putImage, getImageURL, deleteImage } from './imageStore';
+import ImageThumb from './ImageThumb';
 import { PALETTE, getColor } from './colors';
 import RichTextEditor from './RichTextEditor';
 import { toast } from './Toast';
@@ -170,8 +173,43 @@ export function CharacterModal({ charId, onClose }) {
   const { state, dispatch } = useNovel();
   const char = state.characters.find(c => c.id === charId);
   const [showMemory, setShowMemory] = useState(false);
+  const [imgBusy, setImgBusy] = useState(false);
 
   if (!char) return null;
+
+  const apiKey = state.apiKey || '';
+  const images = char.images ?? [];
+  const events = char.encounteredEvents ?? [];
+  const drift = char.personalityDrift ?? [];
+  const evText = (e) => (typeof e === 'string' ? e : e?.text || e?.note || '');
+
+  const genCharImage = async () => {
+    const key = apiKey.trim();
+    if (!key) { toast.warn('請先在頂欄設定 Gemini API Key（生圖需要）'); return; }
+    setImgBusy(true);
+    try {
+      const en = await buildEnglishImagePrompt('character', buildCharImageContextZh(char));
+      const dataUrl = await generateImagenImage(key, en, { aspectRatio: '3:4' });
+      const id = await putImage(dataUrl);
+      useNovelStore.getState().addCharImage(char.id, { id, kind: 'character', promptEn: en, createdAt: Date.now() });
+      toast.success('角色圖已生成並保存');
+    } catch (e) {
+      toast.error('生圖失敗：' + e.message);
+    } finally {
+      setImgBusy(false);
+    }
+  };
+  const removeCharImage = async (id) => {
+    if (!window.confirm('刪除這張角色圖？')) return;
+    useNovelStore.getState().deleteCharImage(char.id, id);
+    try { await deleteImage(id); } catch { /* ignore */ }
+  };
+  const downloadCharImage = async (id) => {
+    const url = await getImageURL(id);
+    if (!url) return;
+    const a = document.createElement('a');
+    a.href = url; a.download = `char-${char.name}-${Date.now()}.png`; a.click();
+  };
 
   const upd = (field, value) =>
     dispatch({ type: 'UPDATE_CHAR', id: charId, changes: { [field]: value } });
@@ -279,6 +317,75 @@ export function CharacterModal({ charId, onClose }) {
           </div>
         )}
 
+        {/* 角色圖 */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <label className="text-[13px] uppercase tracking-wider text-stone-500 inline-flex items-center gap-1.5">
+              <ImageIcon size={13} /> 角色圖
+            </label>
+            <button
+              onClick={genCharImage}
+              disabled={imgBusy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-50 dark:bg-emerald-950/30 px-2.5 py-1 text-[13px] text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 disabled:opacity-40"
+            >
+              {imgBusy ? <Sparkles size={12} className="animate-spin" /> : <Sparkles size={12} />}
+              AI 生成角色圖
+            </button>
+          </div>
+          {images.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {images.map(im => (
+                <div key={im.id} className="group relative">
+                  <div className={`h-24 w-[4.5rem] overflow-hidden rounded-lg border-2 ${im.id === char.portraitId ? 'border-emerald-500' : 'border-stone-200 dark:border-stone-700'}`}>
+                    <ImageThumb id={im.id} className="h-full w-full object-cover" />
+                  </div>
+                  <div className="absolute inset-x-0 bottom-0 flex justify-center gap-1.5 rounded-b-lg bg-black/50 py-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <button type="button" title="設為主圖" onClick={() => useNovelStore.getState().setCharPortrait(char.id, im.id)} className="text-white/90 hover:text-emerald-300"><Crown size={12} /></button>
+                    <button type="button" title="下載" onClick={() => downloadCharImage(im.id)} className="text-white/90 hover:text-sky-300"><Download size={12} /></button>
+                    <button type="button" title="刪除" onClick={() => removeCharImage(im.id)} className="text-white/90 hover:text-red-300"><X size={12} /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[13px] text-stone-400">尚無角色圖（需先設定 Gemini Key）。</p>
+          )}
+        </div>
+
+        {/* 遭遇事件（追加式日誌，隨劇情累積） */}
+        {events.length > 0 && (
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label className="text-[13px] uppercase tracking-wider text-stone-500">遭遇事件（{events.length}）</label>
+              <button
+                onClick={() => window.confirm('清空這個角色的遭遇事件日誌？') && dispatch({ type: 'UPDATE_CHAR', id: charId, changes: { encounteredEvents: [] } })}
+                className="text-[12px] text-stone-400 hover:text-red-500"
+              >
+                清空
+              </button>
+            </div>
+            <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-stone-200/60 dark:border-stone-800 p-2">
+              {[...events].reverse().map((e, i) => (
+                <div key={i} className="text-[13px] text-stone-600 dark:text-stone-300">
+                  <span className="text-stone-400">・{e?.sceneTitle ? `${e.sceneTitle}：` : ''}</span>{evText(e)}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 性格細微漂移（核心性格不變） */}
+        {drift.length > 0 && (
+          <div>
+            <label className="mb-1.5 block text-[13px] uppercase tracking-wider text-stone-500">性格細微漂移（{drift.length}，核心性格不變）</label>
+            <div className="max-h-32 space-y-1 overflow-y-auto rounded-xl border border-stone-200/60 dark:border-stone-800 p-2">
+              {[...drift].reverse().map((d, i) => (
+                <div key={i} className="text-[13px] text-amber-700 dark:text-amber-400">・{evText(d)}</div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="flex gap-2 pt-2">
           <button
             onClick={onClose}
@@ -312,7 +419,7 @@ export function CharactersModal({ onClose, onEditChar }) {
     if (!quickDesc.trim()) { toast.warn('請輸入簡短描述'); return; }
     setQuickLoading(true);
     try {
-      const systemPrompt = '你是一個角色設計助手。根據以下名字和描述，生成完整角色設定。\n輸出純 JSON（不含 markdown），格式：\n{"background":"角色背景(2-3句)","corePersonality":"核心性格(1-2句)","currentState":"當前狀態(1句)","speakingStyle":"說話風格(1-2句)"}';
+      const systemPrompt = '你是一個角色設計助手。根據以下名字和描述，生成完整角色設定，特別是「單一視角」需要的私有知識三欄。\n輸出純 JSON（不含 markdown），格式：\n{"background":"角色背景(2-3句)","corePersonality":"核心性格(1-2句)","currentState":"當前狀態(1句)","speakingStyle":"說話風格(1-2句)","knownFacts":["這角色自己確定知道的事1","事2"],"secretFacts":["他知道但不會主動說的秘密1"],"falseBeliefs":["他誤以為是真的1"]}';
       const userPrompt = `名字：${quickName.trim()}\n描述：${quickDesc.trim()}`;
       const raw = await callLLM(systemPrompt, userPrompt);
       const jsonStr = raw.replace(/```json\s*/g, '').replace(/```\s*/g, '').trim();
@@ -330,6 +437,9 @@ export function CharactersModal({ onClose, onEditChar }) {
           corePersonality: fields.corePersonality || '',
           currentState: fields.currentState || '',
           speakingStyle: fields.speakingStyle || '',
+          knownFacts: Array.isArray(fields.knownFacts) ? fields.knownFacts : [],
+          secretFacts: Array.isArray(fields.secretFacts) ? fields.secretFacts : [],
+          falseBeliefs: Array.isArray(fields.falseBeliefs) ? fields.falseBeliefs : [],
         },
       });
       setQuickName('');
@@ -465,22 +575,73 @@ export function ProseModal({ onClose }) {
   const [style, setStyle] = useState('hardboiled');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [streamText, setStreamText] = useState(null); // 生成中的即時預覽
+  const [progress, setProgress] = useState(null);      // { i, total } 長場景分段進度
 
   const prose = currentScene?.proseOutput ?? '';
+  const backups = currentScene?.proseBackups ?? [];
+
+  const chunkArray = (arr, size) => {
+    const out = [];
+    for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+    return out;
+  };
 
   const generate = async () => {
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
-    if (!currentScene?.history.length) { toast.warn('場景尚無對話可轉化'); return; }
+    const history = currentScene?.history ?? [];
+    if (!history.length) { toast.warn('場景尚無對話可轉化'); return; }
+
+    // 重生前先把舊散文備份起來（換文風重跑不會直接蓋掉舊稿）
+    if (prose.trim()) {
+      useNovelStore.getState().addProseBackup(currentScene.sceneId, { ts: new Date().toISOString(), style, prose });
+    }
+
     setLoading(true);
+    setStreamText('');
     try {
-      const { system, user } = buildProsePrompts(currentScene, currentAct, style);
-      const text = await callLLM(system, user);
-      dispatch({ type: 'SET_PROSE', sceneId: currentScene.sceneId, prose: text });
+      if (history.length <= PROSE_CHUNK_THRESHOLD) {
+        // 一般場景：單次串流，邊生邊看，不會卡在轉圈
+        const { system, user } = buildProsePrompts(currentScene, currentAct, style);
+        let acc = '';
+        for await (const chunk of callLLMStream(system, user)) {
+          acc += chunk;
+          setStreamText(acc);
+        }
+        dispatch({ type: 'SET_PROSE', sceneId: currentScene.sceneId, prose: acc.trim() });
+      } else {
+        // 長場景：分段轉稿，避免單次 token 爆掉；逐段承接
+        const chunks = chunkArray(history, PROSE_CHUNK_SIZE);
+        let full = '';
+        for (let i = 0; i < chunks.length; i++) {
+          setProgress({ i: i + 1, total: chunks.length });
+          const prevTail = full.slice(-200);
+          const { system, user } = buildProseChunkPrompts(currentScene, currentAct, style, chunks[i], { index: i + 1, total: chunks.length, prevTail });
+          let seg = '';
+          for await (const chunk of callLLMStream(system, user)) {
+            seg += chunk;
+            setStreamText(full + (full ? '\n\n' : '') + seg);
+          }
+          full += (full ? '\n\n' : '') + seg.trim();
+        }
+        dispatch({ type: 'SET_PROSE', sceneId: currentScene.sceneId, prose: full.trim() });
+      }
     } catch (e) {
       toast.error('轉化失敗：' + e.message);
     } finally {
       setLoading(false);
+      setStreamText(null);
+      setProgress(null);
     }
+  };
+
+  const restoreBackup = (b) => {
+    if (!window.confirm(`還原到這份散文備份（${new Date(b.ts).toLocaleString()}）？目前散文會先自動備份。`)) return;
+    if (prose.trim()) {
+      useNovelStore.getState().addProseBackup(currentScene.sceneId, { ts: new Date().toISOString(), style, prose });
+    }
+    dispatch({ type: 'SET_PROSE', sceneId: currentScene.sceneId, prose: b.prose });
+    toast.success('已還原散文備份。');
   };
 
   const copy = async () => {
@@ -528,10 +689,26 @@ export function ProseModal({ onClose }) {
         disabled={loading}
         className="w-full py-2.5 bg-[#064e3b] hover:bg-[#065f46] disabled:bg-stone-200 disabled:text-stone-400 text-[#f9fafb] rounded-xl font-medium flex items-center justify-center gap-2 transition-colors mb-4 shadow-sm"
       >
-        {loading ? <><Loader size={15} className="animate-spin" /> 生成中…</> : '✨ 生成小說文本'}
+        {loading
+          ? <><Loader size={15} className="animate-spin" /> 生成中{progress ? `（第 ${progress.i}/${progress.total} 段）` : '…'}</>
+          : (prose ? '✨ 重新生成小說文本' : '✨ 生成小說文本')}
       </button>
 
-      {prose && (
+      {(currentScene?.history?.length ?? 0) > PROSE_CHUNK_THRESHOLD && !loading && (
+        <p className="mb-3 rounded-lg bg-amber-50 dark:bg-amber-950/20 px-3 py-2 text-[13px] text-amber-700 dark:text-amber-400">
+          這場對話較長（{currentScene.history.length} 則），會自動分段轉稿並逐段承接，避免一次送太多內容出錯。
+        </p>
+      )}
+
+      {/* 生成中的即時串流預覽 */}
+      {loading && streamText !== null && (
+        <div className="mb-4 max-h-96 overflow-y-auto whitespace-pre-wrap rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50/90 dark:bg-stone-900/40 p-4 text-sm leading-relaxed text-stone-700 dark:text-stone-300">
+          {streamText || '…'}
+          <span className="ml-0.5 inline-block h-[1.1em] w-0.5 translate-y-px animate-pulse bg-stone-400 align-middle" />
+        </div>
+      )}
+
+      {prose && !loading && (
         <div className="relative">
           <div className="bg-stone-100/90 border border-stone-200 rounded-xl p-2 max-h-96 overflow-y-auto">
             <RichTextEditor
@@ -548,6 +725,25 @@ export function ProseModal({ onClose }) {
           >
             {copied ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
           </button>
+        </div>
+      )}
+
+      {/* 散文備份（重生前自動快照）*/}
+      {backups.length > 0 && !loading && (
+        <div className="mt-4 border-t border-stone-200 dark:border-stone-800 pt-3">
+          <div className="mb-2 text-[13px] font-semibold uppercase tracking-wider text-stone-400">散文備份（重生前自動存的舊稿）</div>
+          <div className="space-y-1.5">
+            {backups.map((b, i) => (
+              <div key={i} className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50/60 dark:bg-stone-900/30 px-3 py-1.5 text-[13px]">
+                <span className="min-w-0 truncate text-stone-500">
+                  {new Date(b.ts).toLocaleString()} · {(b.prose || '').replace(/<[^>]*>/g, '').slice(0, 40)}…
+                </span>
+                <button onClick={() => restoreBackup(b)} className="shrink-0 rounded-md border border-stone-200 dark:border-stone-700 px-2 py-0.5 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800">
+                  還原
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </Modal>

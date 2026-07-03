@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Sparkles, Wand2 } from 'lucide-react';
 import { Modal } from './Modals';
 import { useNovel } from './context';
+import { useNovelStore } from './store';
 import { callLLM, isClaudeReady } from './api';
 import { toast } from './Toast';
 
@@ -86,7 +87,20 @@ ${brief}
         falseBeliefs: Array.isArray(suggestion.falseBeliefs) ? suggestion.falseBeliefs : (char.falseBeliefs ?? []),
       },
     });
-    toast.success('已套用角色建議到欄位。');
+
+    // 過去這兩欄生成後被丟掉；改為真正落地：關鍵經歷 → 遭遇事件；隱藏面 → 併入秘密
+    const store = useNovelStore.getState();
+    const now = new Date().toISOString();
+    if (suggestion.pastExperience?.trim()) {
+      store.appendCharEvent(char.id, { ts: now, sceneId: null, sceneTitle: '背景設定', text: suggestion.pastExperience.trim() });
+    }
+    if (suggestion.hiddenSide?.trim()) {
+      const base = Array.isArray(suggestion.secretFacts) ? suggestion.secretFacts : (char.secretFacts ?? []);
+      const secrets = [...base];
+      if (!secrets.includes(suggestion.hiddenSide.trim())) secrets.push(suggestion.hiddenSide.trim());
+      store.updateChar(char.id, { secretFacts: secrets });
+    }
+    toast.success('已套用角色建議（含關鍵經歷 → 遭遇事件、隱藏面 → 秘密）。');
   };
 
   return (

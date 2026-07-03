@@ -62,14 +62,16 @@ export default function BrainstormView() {
         store.updateChar(newCharId, {
           name: c.name,
           background: c.background,
-          corePersonality: c.personality
+          corePersonality: c.personality,
+          knownFacts: Array.isArray(c.knownFacts) ? c.knownFacts : [],
+          secretFacts: Array.isArray(c.secretFacts) ? c.secretFacts : [],
+          falseBeliefs: Array.isArray(c.falseBeliefs) ? c.falseBeliefs : [],
         });
       });
 
       // Import Acts & Scenes
       actData.forEach(a => {
         const actTitle = a.actTitle || '新幕';
-        const currentActs = useNovelStore.getState().acts;
         // The store logic is a bit rigid (addAct always appends), so we just use the existing actions
         store.addAct();
         const updatedActs = useNovelStore.getState().acts;
