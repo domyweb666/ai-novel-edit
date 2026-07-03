@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Search, X, BookOpen, User, MessageSquare, ArrowRight, Library, ListOrdered, Zap, Network, Wand2, Sun, Download, FileText, Lightbulb, Columns3, GitBranch } from 'lucide-react';
+import { Search, X, BookOpen, User, MessageSquare, ArrowRight, Library, ListOrdered, Zap, Network, Sun, Download, FileText, Lightbulb, Columns3, GitBranch } from 'lucide-react';
 import { useNovel } from './context';
 
 function Highlight({ text, query }) {
@@ -61,8 +61,6 @@ export function SearchModal({ onClose, onNavigate, onOpenLorebook, onOpenModal, 
     { id: 'relationships', label: '人際關係矩陣', icon: <Network size={14} />, group: '素材', action: () => { onOpenModal?.('relationships'); onClose(); } },
     { id: 'brainstorm', label: '靈感腦暴', icon: <Lightbulb size={14} />, group: 'AI 工具', action: () => { onSetViewMode?.('brainstorm'); onClose(); } },
     { id: 'charcoach', label: '角色助手', icon: <User size={14} />, group: 'AI 工具', action: () => { onOpenModal?.('charcoach'); onClose(); } },
-    { id: 'audience', label: '讀者模擬', icon: <MessageSquare size={14} />, group: 'AI 工具', action: () => { onOpenModal?.('audience'); onClose(); } },
-    { id: 'autoopt', label: '自動優化', icon: <Wand2 size={14} />, group: 'AI 工具', action: () => { onOpenModal?.('autoopt'); onClose(); } },
     { id: 'chapters', label: '章節編排', icon: <ListOrdered size={14} />, group: '管理', action: () => { onOpenModal?.('chapters'); onClose(); } },
     { id: 'scene', label: '切換到寫作模式', icon: <BookOpen size={14} />, group: '檢視', action: () => { onSetViewMode?.('scene'); onClose(); } },
     { id: 'storyboard', label: '切換到看板模式', icon: <Columns3 size={14} />, group: '檢視', action: () => { onSetViewMode?.('storyboard'); onClose(); } },

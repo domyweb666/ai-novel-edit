@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
-  Download, Upload, ChevronDown, Search, FileText, Wand2, Rows3, BarChart3, GitBranch,
-  Zap, Moon, Sun, ScrollText, PanelLeft, PanelLeftClose, MessageSquare,
-  Users, Key, BookOpen, Network, Lightbulb, Menu,
+  Download, Upload, ChevronDown, Search, FileText, Wand2, Rows3, BarChart3,
+  Moon, Sun, PanelLeft, PanelLeftClose,
+  Users, Key, BookOpen, Network, Lightbulb, Menu, RotateCcw,
 } from 'lucide-react';
 import { NovelProvider, dispatch } from './context';
 import { useNovelStore } from './store';
@@ -12,7 +12,6 @@ import {
   LorebookModal, RelationshipModal,
   CharacterModal, CharactersModal, ProseModal,
 } from './Modals';
-import { AutoOptimizerModal } from './AutoOptimizer';
 import { SearchModal } from './SearchModal';
 import { CharacterCoachModal } from './CharacterCoachModal';
 import { ChaptersModal } from './ChaptersModal';
@@ -262,14 +261,11 @@ function AppInner() {
                 <MenuSection title="AI 工具">
                   <MenuBtn icon={<Lightbulb size={15} />} label="靈感腦暴" onClick={() => { setViewMode('brainstorm'); setMenuOpen(false); }} />
                   <MenuBtn icon={<Wand2 size={15} />} label="角色助手" onClick={() => { setModal('charcoach'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<MessageSquare size={15} />} label="讀者模擬" onClick={() => { setModal('audience'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<Zap size={15} />} label="自動優化" onClick={() => { setModal('autoopt'); setMenuOpen(false); }} />
                 </MenuSection>
                 <div className="h-px bg-stone-200 dark:bg-stone-800 my-1" />
                 <MenuSection title="管理">
                   <MenuBtn icon={<BarChart3 size={15} />} label="專案統計" onClick={() => { setShowStats(true); setMenuOpen(false); }} />
                   <MenuBtn icon={<Rows3 size={15} />} label="章節編排" onClick={() => { setModal('chapters'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<GitBranch size={15} />} label="分支地圖" onClick={() => { setModal('branchmap'); setMenuOpen(false); }} />
                 </MenuSection>
                 <div className="h-px bg-stone-200 dark:bg-stone-800 my-1" />
                 <MenuSection title="匯出 / 匯入">
@@ -413,7 +409,6 @@ function AppInner() {
       {modal?.type === 'char' && (
         <CharacterModal charId={modal.id} onClose={() => setModal(null)} />
       )}
-      {modal === 'autoopt' && <AutoOptimizerModal onClose={() => setModal(null)} />}
       {modal === 'charcoach' && <CharacterCoachModal onClose={() => setModal(null)} />}
       {modal === 'chapters' && <ChaptersModal onClose={() => setModal(null)} />}
       {modal === 'branchmap' && <BranchMapModal onClose={() => setModal(null)} />}
