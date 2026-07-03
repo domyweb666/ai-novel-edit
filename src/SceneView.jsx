@@ -9,19 +9,52 @@ import { callLLM, callLLMCached, buildEnglishImagePrompt, generateImagenImage, i
 import { useNovelStore } from './store';
 import RichTextEditor from './RichTextEditor';
 import {
-  buildSystemPrompt,
   buildStableSystemPrompt,
   buildVolatileContext,
   buildUserMessage,
-  buildReflectionPrompts,
+  buildReflectionV2Prompts,
   buildMemorySummaryPrompts,
   buildRelationshipEvolutionPrompts,
   buildActBatchReflectionPrompts,
   buildImageContextZh,
   buildHandoffPrompts,
+  visibleHistory,
 } from './prompts';
+import { RAG_TOPK } from './constants';
+import { putImage, getImageURL, deleteImage } from './imageStore';
+import { isAutoReflectOn, setAutoReflect } from './autoReflectFlag';
 import { PALETTE, getColor } from './colors';
 import { toast } from './Toast';
+
+// 世界觀檢索：RAG 命中就用命中；沒命中、沒 key 或出錯都退回「全量 lorebook 走關鍵字匹配」，
+// 絕不變成空（舊版沒 key 時 lore 會整個消失）。
+async function resolveLore({ key, loreMode, lorebook, scene, history }) {
+  if (loreMode !== 'rag' || !lorebook?.length) return lorebook;
+  if (!key) return lorebook; // 沒 Gemini key → 交給 lorebookInjection 的關鍵字匹配分支
+  try {
+    const { retrieveRelevantLore } = await import('./rag.js');
+    const contextText = [scene.setting, scene.plotGoal, ...(history ?? []).slice(-10).map(h => h.text)].join(' ');
+    const hits = await retrieveRelevantLore(key, contextText, lorebook, RAG_TOPK, (id, vec) => {
+      useNovelStore.getState().updateLorebookEmbedding(id, vec);
+    });
+    return hits && hits.length ? hits : lorebook;
+  } catch (err) {
+    console.warn('RAG error, fallback to keyword lorebook', err);
+    return lorebook;
+  }
+}
+
+// 由 imageId 解析出 objectURL 的縮圖（blob 存在 imageStore，不進 zustand persist）
+function ImageThumb({ id, className = '', alt = '' }) {
+  const [url, setUrl] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    getImageURL(id).then(u => { if (alive) setUrl(u); });
+    return () => { alive = false; };
+  }, [id]);
+  if (!url) return <div className={`animate-pulse bg-stone-200 dark:bg-stone-700 ${className}`} />;
+  return <img src={url} alt={alt} className={className} />;
+}
 
 // ── Strip HTML tags for plain-text display ──────────────────────────
 const stripHtml = (html) => {
@@ -137,6 +170,9 @@ const SceneView = forwardRef(function SceneView(
   const [endingAct, setEndingAct] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [narratorInput, setNarratorInput] = useState('');
+  // 單一視角：空 = 全體聽得到；非空 = 只有這些角色（＋發話者）聽得到（悄悄話／內心 OS）
+  const [audienceIds, setAudienceIds] = useState([]);
+  const [autoReflectUI, setAutoReflectUI] = useState(isAutoReflectOn());
   // Auto-collapse config when scene already has setting & characters filled in
   const sceneReady = rawCurrentScene?.setting?.trim() && (rawCurrentScene?.presentCharacterIds ?? []).length > 0;
   const [configOpen, setConfigOpen] = useState(!sceneReady);
@@ -174,6 +210,9 @@ const SceneView = forwardRef(function SceneView(
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [currentScene?.history, generating]);
 
+  // 換場景時把「聽眾」重置為全體，避免上一場的悄悄話設定殘留
+  useEffect(() => { setAudienceIds([]); }, [currentSceneId]);
+
   const runImageGen = useCallback(
     async kind => {
       const key = apiKey.trim();
@@ -189,7 +228,15 @@ const SceneView = forwardRef(function SceneView(
         const en = await buildEnglishImagePrompt(kind, ctx);
         const aspectRatio = kind === 'character' ? '3:4' : '16:9';
         const dataUrl = await generateImagenImage(key, en, { aspectRatio });
-        setImgModal({ dataUrl, kind, promptEn: en });
+        // 持久化：blob 進 imageStore，場景只存輕量 imageId 引用（不塞 base64 進 persist）
+        let imageId = null;
+        try {
+          imageId = await putImage(dataUrl);
+          useNovelStore.getState().addSceneImage(currentScene.sceneId, { id: imageId, kind, promptEn: en, createdAt: Date.now() });
+        } catch (err) {
+          console.warn('persist image failed', err);
+        }
+        setImgModal({ dataUrl, kind, promptEn: en, imageId });
       } catch (e) {
         toast.error('生圖失敗：' + e.message);
       } finally {
@@ -198,6 +245,16 @@ const SceneView = forwardRef(function SceneView(
     },
     [apiKey, currentScene, currentAct, characters],
   );
+
+  const downloadImage = async (im) => {
+    if (!im) return;
+    const url = im.dataUrl || await getImageURL(im.imageId);
+    if (!url) { toast.error('找不到圖片檔'); return; }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `novel-${im.kind || 'image'}-${Date.now()}.png`;
+    a.click();
+  };
 
   // ── Generate character response ─────────────────────────────────
   const generateOne = useCallback(async (char, historyOverride = null, sceneOverride = null) => {
@@ -208,18 +265,7 @@ const SceneView = forwardRef(function SceneView(
       const sceneInput = sceneOverride ?? currentScene;
       const historyInput = historyOverride ?? sceneInput.history;
 
-      let relevantLore = lorebook;
-      if (loreMode === 'rag') {
-        try {
-          const { retrieveRelevantLore } = await import('./rag.js');
-          const contextText = [sceneInput.setting, sceneInput.plotGoal, ...historyInput.slice(-10).map(h => h.text)].join(' ');
-          relevantLore = await retrieveRelevantLore(key, contextText, lorebook, 5, (id, vec) => {
-            useNovelStore.getState().updateLorebookEmbedding(id, vec);
-          });
-        } catch (err) {
-          console.warn("RAG error, fallback to full lorebook", err);
-        }
-      }
+      const relevantLore = await resolveLore({ key, loreMode, lorebook, scene: sceneInput, history: historyInput });
 
       // Context Caching：穩定部分快取，變動部分每次送
       const stablePrompt = buildStableSystemPrompt({
@@ -250,18 +296,7 @@ const SceneView = forwardRef(function SceneView(
       const sceneInput = currentScene;
       const historyInput = sceneInput.history;
 
-      let relevantLore = lorebook;
-      if (loreMode === 'rag') {
-        try {
-          const { retrieveRelevantLore } = await import('./rag.js');
-          const contextText = [sceneInput.setting, sceneInput.plotGoal, ...historyInput.slice(-10).map(h => h.text)].join(' ');
-          relevantLore = await retrieveRelevantLore(key, contextText, lorebook, 5, (id, vec) => {
-            useNovelStore.getState().updateLorebookEmbedding(id, vec);
-          });
-        } catch (err) {
-          console.warn("RAG error, fallback to full lorebook", err);
-        }
-      }
+      const relevantLore = await resolveLore({ key, loreMode, lorebook, scene: sceneInput, history: historyInput });
 
       // Context Caching：穩定部分快取，變動部分每次送
       const stablePrompt = buildStableSystemPrompt({
@@ -286,6 +321,7 @@ const SceneView = forwardRef(function SceneView(
           speakerName: char.name,
           text: fullText,
           isNarrator: false,
+          ...(audienceIds.length ? { audience: [...audienceIds] } : {}),
         },
       });
     } catch (e) {
@@ -295,7 +331,7 @@ const SceneView = forwardRef(function SceneView(
       setGeneratingId(null);
       useNovelStore.getState().setStreamingMessage(null);
     }
-  }, [apiKey, currentScene, currentAct, characters, relationships, lorebook, dispatch]);
+  }, [apiKey, currentScene, currentAct, characters, relationships, lorebook, dispatch, audienceIds]);
 
   const runAuto = async () => {
     if (!ensureSceneWritable()) return;
@@ -584,20 +620,32 @@ const SceneView = forwardRef(function SceneView(
         speakerName: '旁白 / 事件',
         text: narratorInput.trim(),
         isNarrator: true,
+        ...(audienceIds.length ? { audience: [...audienceIds] } : {}),
       },
     });
     setNarratorInput('');
   };
 
-  // ── AI character state reflection ───────────────────────────────
+  // ── AI 角色反思 V2：更新狀態 + 追加遭遇事件 + 記性格漂移（單一視角，不覆蓋核心）──
   const reflectState = async (char) => {
     if (!isClaudeReady() || !currentScene?.history.length) return;
     setReflecting(char.id);
     try {
-      const { system, user } = buildReflectionPrompts(char, currentScene, currentAct);
-      const newState = await callLLM(system, user);
-      if (newState) {
-        dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: newState } });
+      const visible = visibleHistory(currentScene.history, char.id);
+      const { system, user } = buildReflectionV2Prompts(char, currentScene, currentAct, visible);
+      const raw = await callLLM(system, user);
+      const data = parseJSONSafe(raw);
+      const now = new Date().toISOString();
+      const store = useNovelStore.getState();
+      if (data && (data.state || data.event)) {
+        if (data.state?.trim()) dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: data.state.trim() } });
+        if (data.event?.trim()) store.appendCharEvent(char.id, { ts: now, sceneId: currentScene.sceneId, sceneTitle: currentScene.title, text: data.event.trim() });
+        if (data.drift && data.drift.trim()) store.appendCharDrift(char.id, { ts: now, note: data.drift.trim() });
+        store.setCharReflectMark(char.id, currentScene.sceneId, visible.length);
+        toast.success(`已更新 ${char.name.split(' ')[0]} 的狀態${data.event?.trim() ? '，並記下一筆遭遇事件' : ''}${data.drift?.trim() ? '＋性格漂移' : ''}。`);
+      } else if (raw?.trim()) {
+        // 後援：AI 沒吐 JSON 就當純狀態文字用
+        dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: raw.trim() } });
       }
     } catch (e) {
       toast.error('狀態反思失敗：' + e.message);
@@ -665,7 +713,7 @@ const SceneView = forwardRef(function SceneView(
       const { system, user } = buildHandoffPrompts(currentScene, currentAct);
       const summary = await callLLM(system, user);
       if (summary && summary.trim()) {
-        useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary.trim());
+        useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary.trim(), (currentScene.history ?? []).length);
         toast.success('本章進度小抄已更新：之後續寫會記得前面的劇情。');
       } else {
         toast.warn('沒有產生有效的進度摘要。');
@@ -734,6 +782,10 @@ const SceneView = forwardRef(function SceneView(
         const nextState = await callLLM(system, user);
         if (nextState?.trim()) {
           dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: nextState.trim() } });
+          useNovelStore.getState().appendCharEvent(char.id, {
+            ts: new Date().toISOString(), sceneId: null, sceneTitle: currentAct.title,
+            text: `「${currentAct.title}」告一段落：${nextState.trim().slice(0, 50)}`,
+          });
           count++;
         }
       }
@@ -784,6 +836,16 @@ const SceneView = forwardRef(function SceneView(
     (currentScene.presentCharacterIds ?? []).includes(c.id),
   );
 
+  // 私密訊息的聽眾標籤（給對話泡泡顯示「只有 X 聽得到」）
+  const audienceLabel = (msg) => {
+    if (!msg.audience || !msg.audience.length) return null;
+    const names = characters.filter(c => msg.audience.includes(c.id)).map(c => c.name.split(' ')[0]);
+    return names.length ? `🔒 只有 ${names.join('、')} 聽得到` : '🔒 私密';
+  };
+
+  const toggleAudience = (id) =>
+    setAudienceIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+
   return (
     <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--surface)] text-[var(--on-surface)]">
       <div className="flex w-full min-w-0 justify-center px-4 pt-6 pb-[clamp(18rem,40vh,32rem)]">
@@ -799,6 +861,9 @@ const SceneView = forwardRef(function SceneView(
         onToggle={() => setConfigOpen(v => !v)}
         act={currentAct}
       />
+
+      {/* ── 場景配圖（持久化，代入情境） ─────────────────────────────── */}
+      <SceneImagesPanel scene={currentScene} onPreview={(im) => setImgModal({ imageId: im.id, kind: im.kind, promptEn: im.promptEn })} />
 
       {/* ── Dialogue Canvas ──────────────────────────────────────────── */}
       <div className="min-h-[12rem] space-y-12 px-1 py-6 pb-14 sm:space-y-14 sm:px-4 sm:pb-20">
@@ -861,6 +926,9 @@ const SceneView = forwardRef(function SceneView(
                     )}
                   </div>
                   <div className="flex shrink-0 flex-col items-end justify-center gap-1 pr-0.5">
+                    {audienceLabel(msg) && (
+                      <span className="whitespace-nowrap rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600">{audienceLabel(msg)}</span>
+                    )}
                     {editingMsgId !== msg.id && (
                       <button
                         type="button"
@@ -890,8 +958,13 @@ const SceneView = forwardRef(function SceneView(
             return (
               <div key={msg.id} className="group relative w-full min-w-0 max-w-full animate-appear" style={{ '--delay': `${Math.min(idx * 0.03, 0.3)}s` }}>
                 <div className="mb-2.5 flex w-full items-start justify-between gap-3">
-                  <span className={`text-[0.9375rem] font-semibold tracking-wide sm:text-base ${color.text}`}>
-                    {msg.speakerName}
+                  <span className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className={`text-[0.9375rem] font-semibold tracking-wide sm:text-base ${color.text}`}>
+                      {msg.speakerName}
+                    </span>
+                    {audienceLabel(msg) && (
+                      <span className="shrink-0 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600">{audienceLabel(msg)}</span>
+                    )}
                   </span>
                   <div className="flex shrink-0 flex-col items-end gap-1">
                     {editingMsgId !== msg.id && (
@@ -1103,6 +1176,36 @@ const SceneView = forwardRef(function SceneView(
               </button>
             </div>
           </div>
+
+          {/* 單一視角：誰聽得到（悄悄話 / 內心 OS 用；只影響手動發言與旁白，自動推演維持公開） */}
+          {presentChars.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm text-stone-400 uppercase tracking-wider shrink-0 font-semibold">誰聽得到</span>
+              <button
+                type="button"
+                onClick={() => setAudienceIds([])}
+                className={`px-2.5 py-1 rounded-full text-[13px] border transition-colors ${audienceIds.length === 0 ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400' : 'border-stone-200 dark:border-stone-700 text-stone-500 hover:text-stone-700'}`}
+              >
+                全體
+              </button>
+              {presentChars.map(c => {
+                const on = audienceIds.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => toggleAudience(c.id)}
+                    className={`px-2.5 py-1 rounded-full text-[13px] border transition-colors ${on ? 'border-amber-500/50 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400' : 'border-stone-200 dark:border-stone-700 text-stone-500 hover:text-stone-700'}`}
+                  >
+                    {c.name.split(' ')[0]}
+                  </button>
+                );
+              })}
+              {audienceIds.length > 0 && (
+                <span className="text-[13px] text-amber-600">🔒 只有選中角色（＋發話者）聽得到，其他在場角色不會知道</span>
+              )}
+            </div>
+          )}
 
           {/* Character action buttons */}
           <div className="flex flex-wrap items-center gap-2">
@@ -1608,7 +1711,17 @@ const SceneView = forwardRef(function SceneView(
               <RefreshCw size={11} /> 清空畫布
             </button>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* 自動反思開關（預設關；開啟後角色每累積若干句自動反思、追加遭遇事件，較耗訂閱） */}
+              <button
+                type="button"
+                onClick={() => { const v = !autoReflectUI; setAutoReflect(v); setAutoReflectUI(v); }}
+                title="開啟後，角色每累積若干句他看得到的對話，就自動更新狀態並追加一筆遭遇事件（較耗 Claude 訂閱）"
+                className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[13px] transition-colors ${autoReflectUI ? 'border-sky-500/40 bg-sky-50 text-sky-600 dark:bg-sky-950/30 dark:text-sky-400' : 'border-stone-200 text-stone-400 hover:text-stone-600 dark:border-stone-700'}`}
+              >
+                <Brain size={11} /> 自動反思：{autoReflectUI ? '開' : '關'}
+              </button>
+
               {/* Reflect state buttons per character */}
               {presentChars.map(char => (
                 <button
@@ -1726,19 +1839,23 @@ const SceneView = forwardRef(function SceneView(
             <div className="text-sm uppercase tracking-wider text-[#064e3b] dark:text-[var(--ds-primary-fg)] mb-2 pr-10">
               {imgModal.kind === 'character' ? '角色' : imgModal.kind === 'scene' ? '場景' : '互動'} · Imagen
             </div>
-            <img src={imgModal.dataUrl} alt="" className="w-full rounded-xl border border-stone-200/80 dark:border-[var(--ds-border)]" />
-            <p className="text-[13px] text-stone-500 dark:text-stone-400 mt-3 leading-relaxed font-mono break-words">
-              {imgModal.promptEn}
-            </p>
+            {imgModal.dataUrl
+              ? <img src={imgModal.dataUrl} alt="" className="w-full rounded-xl border border-stone-200/80 dark:border-[var(--ds-border)]" />
+              : <ImageThumb id={imgModal.imageId} alt="" className="w-full rounded-xl border border-stone-200/80 dark:border-[var(--ds-border)]" />}
+            {imgModal.promptEn && (
+              <p className="text-[13px] text-stone-500 dark:text-stone-400 mt-3 leading-relaxed font-mono break-words">
+                {imgModal.promptEn}
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
-              <a
-                href={imgModal.dataUrl}
-                download={`novel-${imgModal.kind}-${Date.now()}.png`}
+              <button
+                type="button"
+                onClick={() => downloadImage(imgModal)}
                 className="btn-primary-editorial inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium"
               >
                 <Download size={14} />
                 下載 PNG
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1970,6 +2087,70 @@ function SceneConfig({ scene, characters, dispatch, open, onToggle, act, variant
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ── 場景配圖面板（封面 + 縮圖列，blob 存 imageStore，這裡只吃引用）───────────
+const KIND_LABEL = { character: '角色', scene: '場景', moment: '互動' };
+
+function SceneImagesPanel({ scene, onPreview }) {
+  const images = scene.images ?? [];
+  if (!images.length) return null;
+  const coverId = scene.coverImageId || images[0].id;
+
+  const setCover = (id) => useNovelStore.getState().setSceneCover(scene.sceneId, id);
+  const removeImage = async (id) => {
+    if (!window.confirm('刪除這張配圖？')) return;
+    useNovelStore.getState().deleteSceneImage(scene.sceneId, id);
+    try { await deleteImage(id); } catch { /* ignore */ }
+  };
+  const download = async (im) => {
+    const url = await getImageURL(im.id);
+    if (!url) return;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `novel-${im.kind || 'image'}-${Date.now()}.png`;
+    a.click();
+  };
+
+  return (
+    <div className="mb-8 border-b border-[var(--outline-variant)] pb-8">
+      <div className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-stone-400">
+        <ImageIcon size={13} /> 場景配圖 <span className="text-stone-400/70 normal-case">（{images.length} 張）</span>
+      </div>
+      {coverId && (
+        <button
+          type="button"
+          onClick={() => onPreview(images.find(i => i.id === coverId) || images[0])}
+          className="block w-full"
+          title="放大預覽"
+        >
+          <ImageThumb id={coverId} className="max-h-72 w-full rounded-2xl border border-stone-200 object-cover dark:border-stone-800" />
+        </button>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {images.map(im => (
+          <div key={im.id} className="group relative">
+            <button
+              type="button"
+              onClick={() => onPreview(im)}
+              title="預覽"
+              className={`block h-16 w-16 overflow-hidden rounded-lg border-2 ${im.id === coverId ? 'border-emerald-500' : 'border-stone-200 dark:border-stone-700'}`}
+            >
+              <ImageThumb id={im.id} className="h-full w-full object-cover" />
+            </button>
+            <span className="pointer-events-none absolute left-1 top-1 rounded bg-black/55 px-1 text-[10px] text-white">
+              {KIND_LABEL[im.kind] || '圖'}
+            </span>
+            <div className="absolute inset-x-0 bottom-0 flex justify-center gap-1.5 rounded-b-lg bg-black/50 py-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+              <button type="button" onClick={() => setCover(im.id)} title="設為封面" className="text-white/90 hover:text-emerald-300"><Crown size={12} /></button>
+              <button type="button" onClick={() => download(im)} title="下載" className="text-white/90 hover:text-sky-300"><Download size={12} /></button>
+              <button type="button" onClick={() => removeImage(im.id)} title="刪除" className="text-white/90 hover:text-red-300"><X size={12} /></button>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

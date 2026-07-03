@@ -17,9 +17,14 @@ import { CharacterCoachModal } from './CharacterCoachModal';
 import { ChaptersModal } from './ChaptersModal';
 import { StatsModal } from './StatsModal';
 import { BranchMapModal } from './BranchMapModal';
+import { BackupModal } from './BackupModal';
 import { buildFullProjectMarkdown } from './markdownExport';
 import { exportFullProjectWord } from './exportWord';
 import AutoMemoryWorker from './AutoMemoryWorker';
+import AutoHandoffWorker from './AutoHandoffWorker';
+import AutoReflectWorker from './AutoReflectWorker';
+import { savePreImportBackup, pushBackup } from './backup';
+import { BACKUP_INTERVAL_MS } from './constants';
 import StoryboardView from './StoryboardView';
 import BrainstormView from './BrainstormView';
 import QuickStartModal from './QuickStartModal';
@@ -61,6 +66,7 @@ function AppInner() {
   const [modal, setModal] = useState(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [showBackup, setShowBackup] = useState(false);
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [keyDraft, setKeyDraft] = useState(apiKey);
   /** 左側劇本結構：預設展開，可由頂欄收合 */
@@ -115,6 +121,12 @@ function AppInner() {
     ping();
     const id = setInterval(ping, 20000);
     return () => { alive = false; clearInterval(id); };
+  }, []);
+
+  // 定時自動備份到本機 IndexedDB（擋「一夜歸零」）
+  useEffect(() => {
+    const id = setInterval(() => { pushBackup('auto').catch(err => console.warn('auto backup failed', err)); }, BACKUP_INTERVAL_MS);
+    return () => clearInterval(id);
   }, []);
 
   useEffect(() => {
@@ -181,15 +193,29 @@ function AppInner() {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = ev => {
+    reader.onload = async ev => {
+      let data;
       try {
-        dispatch({ type: 'LOAD', data: JSON.parse(ev.target.result) });
+        data = JSON.parse(ev.target.result);
       } catch {
-        toast.error('無法解析檔案，請確認格式正確。');
+        toast.error('無法解析檔案：這不是有效的 JSON。');
+        return;
       }
+      // 基本格式驗證：擋掉匯入半損檔／錯檔直接蓋掉整本書
+      if (!data || typeof data !== 'object' || !Array.isArray(data.acts) || !Array.isArray(data.characters)) {
+        toast.error('檔案格式不對（缺少 acts / characters 陣列），已取消匯入。');
+        return;
+      }
+      if (!window.confirm('匯入會「覆蓋」目前整個專案。系統會先自動備份現況，確定要繼續嗎？')) return;
+      try {
+        await savePreImportBackup(); // 覆寫前先存現況，之後可從「備份 / 還原」救回
+      } catch (err) {
+        console.warn('pre-import backup failed', err);
+      }
+      dispatch({ type: 'LOAD', data });
+      toast.success('已匯入專案（原內容已備份，可從「備份 / 還原」復原）。');
     };
     reader.readAsText(file);
-    e.target.value = '';
     e.target.value = '';
   };
 
@@ -266,6 +292,7 @@ function AppInner() {
                 <MenuSection title="管理">
                   <MenuBtn icon={<BarChart3 size={15} />} label="專案統計" onClick={() => { setShowStats(true); setMenuOpen(false); }} />
                   <MenuBtn icon={<Rows3 size={15} />} label="章節編排" onClick={() => { setModal('chapters'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<RotateCcw size={15} />} label="備份 / 還原" onClick={() => { setShowBackup(true); setMenuOpen(false); }} />
                 </MenuSection>
                 <div className="h-px bg-stone-200 dark:bg-stone-800 my-1" />
                 <MenuSection title="匯出 / 匯入">
@@ -395,6 +422,7 @@ function AppInner() {
       )}
 
       {showStats && <StatsModal onClose={() => setShowStats(false)} />}
+      {showBackup && <BackupModal onClose={() => setShowBackup(false)} />}
 
       {modal === 'lorebook' && <LorebookModal onClose={() => setModal(null)} />}
       {modal === 'relationships' && <RelationshipModal onClose={() => setModal(null)} />}
@@ -423,6 +451,8 @@ export default function App() {
       <NovelProvider>
         <AppInner />
         <AutoMemoryWorker />
+        <AutoHandoffWorker />
+        <AutoReflectWorker />
       </NovelProvider>
     </ToastProvider>
   );
