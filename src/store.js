@@ -150,7 +150,7 @@ const INITIAL = {
   loreMode: 'rag', // 'rag' (Vector, 省 token) or 'auto' (Full，全量注入)
 };
 
-function normalizeSceneShape(s) {
+export function normalizeSceneShape(s) {
   const merged = {
     handoffCoveredCount: 0,
     incomingContext: '',
@@ -199,14 +199,18 @@ function normalizeSceneShape(s) {
   };
 }
 
-function normalizeProject(data) {
+export function normalizeProject(data) {
   return {
     ...data,
     chapters: data.chapters ?? [],
+    lorebook: data.lorebook ?? [],
+    relationships: data.relationships ?? {},
+    personas: data.personas ?? [],
     characters: (data.characters ?? []).map(c => ({
       knownFacts: [],
       secretFacts: [],
       falseBeliefs: [],
+      personalMemory: [],
       encounteredEvents: [],
       personalityDrift: [],
       images: [],
@@ -784,6 +788,12 @@ export const useNovelStore = create(
         const rest = { ...state };
         delete rest.streamingMessage;
         return rest;
+      },
+      // 舊存檔載入時集中補齊新欄位預設值（encounteredEvents / images / incomingContext 等），
+      // 讓其餘程式碼可以假設欄位一定存在，不必散落 `?? []` 防禦。
+      merge: (persisted, current) => {
+        if (!persisted || typeof persisted !== 'object') return current;
+        return { ...current, ...normalizeProject(persisted) };
       },
     }
   )
