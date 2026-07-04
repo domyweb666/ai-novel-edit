@@ -1,57 +1,44 @@
-# Handoff：把小說 app 從「純前端打 Gemini」改成「本機後端接 Claude 訂閱 + 章節 handoff」
+# Handoff：對齊「AI 模擬角色自動寫稿」目標，一次做完 P0/P1/P2 全部優化
 
-> 產出時間：2026-06-25 04:58
+> 產出時間：2026-07-04
 > 前一會話的最後狀態，給下一個會話接續用
 
 ## ✅ 這次完成了什麼
 
-- 釐清關鍵事實：Claude 訂閱沒有 REST API，但可透過本機 `claude` CLI + Claude Agent SDK 走訂閱（不耗 API key），參考使用者另一專案 `E:\AI NOTE`
-- 決定架構：給小說 app 加一個**極薄本機 Python 後端**（純網頁 + 本機 server，拿掉 Electron 外殼），不搬 AI NOTE 的 Postgres/Redis/Docker 重裝備
-- 新建 `server/`：`claude_client.py`（抄自 AI NOTE 並砍到只剩純訂閱路徑）、`main.py`（FastAPI：/health /generate /stream SSE）、`run_dev.py`（Windows ProactorEventLoop 啟動器）、`requirements.txt`
-- 建 venv + 實測通過：訂閱煙霧測試串流回繁中、/health 回 claude_available:true、/stream SSE 正常
-- 新增 `start-novel.bat`（一鍵啟動後端 + vite）
-- 前端 `src/api.js`：四支文字生成函式改打本機後端（走訂閱），`getEmbedding`+生圖維持 Gemini；加 `checkClaude`/`isClaudeReady`/`setClaudeModel`
-- 把 8 處「沒 Gemini key 就擋」的守衛改成「看 Claude 後端就緒」（SceneView/Modals/QuickStart/Brainstorm/AudienceSimulator/AutoOptimizer/CharacterCoach/AutoMemoryWorker）；生圖那處保留 Gemini key 檢查
-- `App.jsx`：頂欄加 Claude 狀態燈 + Sonnet/Opus 切換，Gemini key 改成灰色「選填」
-- 章節 handoff 功能：scene 加 `handoffSummary` 欄位 + 遷移 + `setSceneHandoff` action；`buildHandoffPrompts`；`buildUserMessage` 在最近 20 句前注入小抄；SceneView 動作列加「壓縮本章進度」按鈕
-- 三次 `vite build` 全通過
+分支 `feat/align-autowrite`，全程 `vite build` + `eslint`（我的檔案 0 error）+ dev server 實測無 console error。與 main 相比 23 檔、+1704/−1083。
+
+- 階段1：刪死碼 `cacheManager.js`/`LuminaRail.jsx`、砍 `AutoOptimizer.jsx`、藏 Audience/BranchMap 入口
+- 階段2 P0：單一視角過濾（`prompts.visibleHistory`+`store.addMsg`+「誰聽得到」UI）、修 `rag.js` 欄位名 bug、`AutoHandoffWorker` 自動增量壓縮進度、匯入護欄+`backup.js`環形備份+`BackupModal`、autosave debounce
+- 階段3 P1：生圖持久化（`imageStore.js` blob 存獨立 DB）、反思V2（追加 encounteredEvents+personalityDrift）、`AutoReflectWorker`（預設關）、lorebook RAG fallback、ProseModal 串流+分段轉稿+備份、api.js 逾時、建卡三路徑補私有知識三欄
+- 階段4 P2：跨場景交接橋（incomingContext）、book-level「自動寫本幕」、輕量一致性檢查、常數集中 `constants.js`
+- 更新 `.vibe/診斷報告-對齊自動寫稿目標.md` 補實作完成紀錄
 
 ## 🚧 還沒做完 / 待決定
 
-- **階段四（順手修）還沒做**：① `api.js` 重試邏輯目前不存在了（已改後端，但若要補：別在 4xx/safety 上空轉）② 匯出 JSON 要排除 Gemini key（避免分享小說檔外洩金鑰，store.js partialize 只排除 streamingMessage）③ `src/cacheManager.js` 已變死碼可刪
-- **瀏覽器實測還沒做**：build 過了，但「開 app → 生成 → 壓縮進度」的真實點按流程尚未驗證
-- 章節 handoff 目前只有**手動按鈕**；使用者原本也提到「章節太長時自動」→ 可選做 auto 觸發（仿 AutoMemoryWorker）
+- **合 main**：本會話已 commit + push（`feat/align-autowrite`）。是否合 main 由使用者決定（未做）。
+- **真機驗證 AI 流程**：dev server 只驗了 UI 渲染。生成本身要本機 Python 後端（`start-novel.bat`）跑著才會動。自動寫本幕、生圖、一致性檢查、反思V2 都還沒跑過真實一輪。
+- **既有使用者的舊存檔**：新欄位（encounteredEvents/images/incomingContext/handoffCoveredCount 等）靠程式碼 `?? []` 防禦，rehydrate 不會 normalize。理論上安全，但沒用「舊 IndexedDB 資料」實測過。
 
 ## 📌 關鍵決策（這次定下來的，下次別再爭論）
 
-- 接 Claude 走「本機 CLI + Agent SDK 訂閱」，不是 API key
-- 雙引擎：文字→Claude 訂閱；embedding(RAG)+生圖→Gemini（選填 key）
-- 外殼用純網頁 + 本機 server（像 AI NOTE），不再用 Electron
-- 後端語言用 Python（直接抄 AI NOTE 的 claude_code_client.py），不用 TS 版重寫
-- 後端砍到最薄：無 DB / 無 worker / 無 Docker，小說資料留前端 IndexedDB
-- 預設模型 claude-sonnet-4-6，UI 可切 claude-opus-4-8
-- handoff 小抄存場景 root、不刪原文（只是續寫輔助）
+- **兩項刻意不做**（風險 > 收益，與「防崩盤」矛盾）：① 版本快照改存 diff/摘要 → 會毀「載入版本＝還原整條 history」；② personalMemory 改存 id 引用 → 會連動毀 editMsg/pastMemories/AutoMemoryWorker。膨脹已由 debounce+生圖不進persist+注入上限+增量壓縮緩解。
+- 單一視角用 `message.audience`（undefined=全體）；自動推演維持公開，只有手動發言/旁白吃聽眾設定。
+- AutoReflectWorker 預設關（較燒訂閱），開關存 localStorage `novel_auto_reflect`。
 
 ## 📂 下個會話最重要的檔案
 
-- `server/main.py` / `server/claude_client.py`  ← 後端核心
-- `server/run_dev.py`  ← Windows 必走（ProactorEventLoop 坑）
-- `src/api.js`  ← 前端對接後端 + isClaudeReady 旗標
-- `src/prompts.js`  ← buildHandoffPrompts + buildUserMessage 注入小抄
-- `src/store.js`  ← handoffSummary 欄位 + setSceneHandoff
-- `src/SceneView.jsx`  ← 壓縮本章進度按鈕 + compressHandoff
-- `start-novel.bat`  ← 啟動方式
-- 參考來源：`E:\AI NOTE\backend\app\services\ai\claude_code_client.py`、`config.py`、`start-ai-note.bat`
+- `.vibe/診斷報告-對齊自動寫稿目標.md` ← 完整診斷 + 實作完成紀錄（先讀這份）
+- `src/prompts.js`、`src/store.js`、`src/SceneView.jsx` ← 三個主改檔
+- 新檔：`src/constants.js`、`src/backup.js`、`src/imageStore.js`、`src/AutoHandoffWorker.jsx`、`src/AutoReflectWorker.jsx`、`src/autoReflectFlag.js`、`src/BackupModal.jsx`、`src/ImageThumb.jsx`
 
 ## ⏭️ 下一步從哪繼續
 
-1. 先讀這份 `.vibe/HANDOFF.md`
-2. 跑 `start-novel.bat`，瀏覽器開 `localhost:5173`，確認頂欄綠燈、叫一次角色生成看字會串流、按「壓縮本章進度」看小抄有沒有存進去
-3. 實測沒問題後做**階段四**：匯出 JSON 排除 Gemini key（`src/store.js` 的 saveJSON / partialize）、刪 `src/cacheManager.js` 死碼
-4. （可選）章節 handoff 加自動觸發
+1. 開 `start-novel.bat` 讓 Python 後端跑起來
+2. 跑一輪真實測試：建/選場景 → 用「誰聽得到」設悄悄話 → 各角色發言 → 確認私密訊息沒外洩 → 按「壓縮本章進度」或等自動壓縮 → 「轉化為散文」看串流 → 「自動寫本幕」→ 「一致性檢查」
+3. 驗生圖（需 Gemini key）→ 確認關預覽後圖還在、重開 app 還在
+4. 都 OK 就 `git checkout main && git merge feat/align-autowrite`（或開 PR）
 
 ## 🗑️ 這次會話的雜訊（下次別重新討論）
 
-- 一開始誤判「Claude 訂閱不能接」，使用者用 AI NOTE 證明可以 → 已修正，別再走 API key 那條
-- 評估過繼續鑿 Electron IPC / 合併進 AI NOTE → 都否決，定案本機小後端
-- 評估過 RAG 換 Voyage / 純關鍵字 → 否決，維持 Gemini embedding
+- lint 有 34 個既有 error，多是 `.venv`/WScript 垃圾與 Toast/SearchModal 舊 warning，非本次引入，別再追。
+- vite build 的 chunk >500kB 警告是既有的，無視。

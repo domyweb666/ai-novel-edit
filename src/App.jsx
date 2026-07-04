@@ -1,32 +1,38 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import {
-  Download, Upload, ChevronDown, Search, FileText, Wand2, Rows3, BarChart3, GitBranch,
-  Zap, Moon, Sun, ScrollText, PanelLeft, PanelLeftClose, MessageSquare,
-  Users, Key, BookOpen, Network, Lightbulb, Menu,
+  Download, Upload, ChevronDown, Search, FileText, Wand2, Rows3, BarChart3,
+  Moon, Sun, PanelLeft, PanelLeftClose,
+  Users, Key, BookOpen, Network, Lightbulb, Menu, RotateCcw,
 } from 'lucide-react';
 import { NovelProvider, dispatch } from './context';
 import { useNovelStore } from './store';
 import Sidebar from './Sidebar';
 import SceneView from './SceneView';
-import {
-  LorebookModal, RelationshipModal,
-  CharacterModal, CharactersModal, ProseModal,
-} from './Modals';
-import { AutoOptimizerModal } from './AutoOptimizer';
-import { SearchModal } from './SearchModal';
-import { CharacterCoachModal } from './CharacterCoachModal';
-import { ChaptersModal } from './ChaptersModal';
-import { StatsModal } from './StatsModal';
-import { BranchMapModal } from './BranchMapModal';
-import { buildFullProjectMarkdown } from './markdownExport';
 import { exportFullProjectWord } from './exportWord';
 import AutoMemoryWorker from './AutoMemoryWorker';
-import StoryboardView from './StoryboardView';
-import BrainstormView from './BrainstormView';
-import QuickStartModal from './QuickStartModal';
-import { AudienceSimulatorModal } from './AudienceSimulator';
+import AutoHandoffWorker from './AutoHandoffWorker';
+import AutoReflectWorker from './AutoReflectWorker';
+import { savePreImportBackup, pushBackup } from './backup';
+import { BACKUP_INTERVAL_MS } from './constants';
 import { ToastProvider, toast } from './Toast';
 import { checkClaude, getClaudeModel, setClaudeModel } from './api';
+
+// 次要視圖與所有 Modal 動態載入：主 bundle 只留寫作主畫面，首屏快
+const StoryboardView = lazy(() => import('./StoryboardView'));
+const BrainstormView = lazy(() => import('./BrainstormView'));
+const QuickStartModal = lazy(() => import('./QuickStartModal'));
+const LorebookModal = lazy(() => import('./Modals').then(m => ({ default: m.LorebookModal })));
+const RelationshipModal = lazy(() => import('./Modals').then(m => ({ default: m.RelationshipModal })));
+const CharacterModal = lazy(() => import('./Modals').then(m => ({ default: m.CharacterModal })));
+const CharactersModal = lazy(() => import('./Modals').then(m => ({ default: m.CharactersModal })));
+const ProseModal = lazy(() => import('./Modals').then(m => ({ default: m.ProseModal })));
+const SearchModal = lazy(() => import('./SearchModal').then(m => ({ default: m.SearchModal })));
+const CharacterCoachModal = lazy(() => import('./CharacterCoachModal').then(m => ({ default: m.CharacterCoachModal })));
+const ChaptersModal = lazy(() => import('./ChaptersModal').then(m => ({ default: m.ChaptersModal })));
+const StatsModal = lazy(() => import('./StatsModal').then(m => ({ default: m.StatsModal })));
+const BranchMapModal = lazy(() => import('./BranchMapModal').then(m => ({ default: m.BranchMapModal })));
+const BackupModal = lazy(() => import('./BackupModal').then(m => ({ default: m.BackupModal })));
+const AudienceSimulatorModal = lazy(() => import('./AudienceSimulator').then(m => ({ default: m.AudienceSimulatorModal })));
 
 function MenuSection({ title, children }) {
   return (
@@ -62,6 +68,7 @@ function AppInner() {
   const [modal, setModal] = useState(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [showBackup, setShowBackup] = useState(false);
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [keyDraft, setKeyDraft] = useState(apiKey);
   /** 左側劇本結構：預設展開，可由頂欄收合 */
@@ -71,18 +78,17 @@ function AppInner() {
   const [showQuickStart, setShowQuickStart] = useState(false);
   const [claudeStatus, setClaudeStatus] = useState({ reachable: true, available: true });
   const [claudeModel, setClaudeModelState] = useState(getClaudeModel());
+  const [showBackendHelp, setShowBackendHelp] = useState(false); // 後端狀態說明＋重試
+  const [checkingBackend, setCheckingBackend] = useState(false);
+  const [moreExports, setMoreExports] = useState(false); // 漢堡選單「更多匯出格式」
 
   const toggleModel = () => {
-    const next = claudeModel.includes('opus') ? 'claude-sonnet-4-6' : 'claude-opus-4-8';
+    const next = claudeModel.includes('opus') ? 'claude-sonnet-5' : 'claude-opus-4-8';
     setClaudeModel(next);
     setClaudeModelState(next);
   };
 
   const fileRef = useRef(null);
-  const mdMenuRef = useRef(null);
-  const docMenuRef = useRef(null);
-  const moreMenuRef = useRef(null);
-  const footerMoreBtnRef = useRef(null);
   const sceneViewRef = useRef(null);
   const menuRef = useRef(null);
 
@@ -116,6 +122,12 @@ function AppInner() {
     ping();
     const id = setInterval(ping, 20000);
     return () => { alive = false; clearInterval(id); };
+  }, []);
+
+  // 定時自動備份到本機 IndexedDB（擋「一夜歸零」）
+  useEffect(() => {
+    const id = setInterval(() => { pushBackup('auto').catch(err => console.warn('auto backup failed', err)); }, BACKUP_INTERVAL_MS);
+    return () => clearInterval(id);
   }, []);
 
   useEffect(() => {
@@ -161,19 +173,6 @@ function AppInner() {
     URL.revokeObjectURL(url);
   };
 
-  const exportProjectMarkdown = mode => {
-    const md = buildFullProjectMarkdown(useNovelStore.getState(), mode);
-    const safe = (novelTitle || '小說').replace(/[\\/:*?"<>|]/g, '_');
-    const blob = new Blob([md], { type: 'text/markdown; charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safe}.全專案.${mode}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-    URL.revokeObjectURL(url);
-  };
-
   const exportProjectWord = mode => {
     exportFullProjectWord(useNovelStore.getState(), mode);
   };
@@ -182,24 +181,34 @@ function AppInner() {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = ev => {
+    reader.onload = async ev => {
+      let data;
       try {
-        dispatch({ type: 'LOAD', data: JSON.parse(ev.target.result) });
+        data = JSON.parse(ev.target.result);
       } catch {
-        toast.error('無法解析檔案，請確認格式正確。');
+        toast.error('無法解析檔案：這不是有效的 JSON。');
+        return;
       }
+      // 基本格式驗證：擋掉匯入半損檔／錯檔直接蓋掉整本書
+      if (!data || typeof data !== 'object' || !Array.isArray(data.acts) || !Array.isArray(data.characters)) {
+        toast.error('檔案格式不對（缺少 acts / characters 陣列），已取消匯入。');
+        return;
+      }
+      if (!window.confirm('匯入會「覆蓋」目前整個專案。系統會先自動備份現況，確定要繼續嗎？')) return;
+      try {
+        await savePreImportBackup(); // 覆寫前先存現況，之後可從「備份 / 還原」救回
+      } catch (err) {
+        console.warn('pre-import backup failed', err);
+      }
+      dispatch({ type: 'LOAD', data });
+      toast.success('已匯入專案（原內容已備份，可從「備份 / 還原」復原）。');
     };
     reader.readAsText(file);
-    e.target.value = '';
     e.target.value = '';
   };
 
   const navigateToScene = (actId, sceneId) => {
     dispatch({ type: 'SELECT_SCENE', actId, sceneId });
-  };
-
-  const openModal = m => {
-    setModal(m);
   };
 
   return (
@@ -262,22 +271,29 @@ function AppInner() {
                 <MenuSection title="AI 工具">
                   <MenuBtn icon={<Lightbulb size={15} />} label="靈感腦暴" onClick={() => { setViewMode('brainstorm'); setMenuOpen(false); }} />
                   <MenuBtn icon={<Wand2 size={15} />} label="角色助手" onClick={() => { setModal('charcoach'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<MessageSquare size={15} />} label="讀者模擬" onClick={() => { setModal('audience'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<Zap size={15} />} label="自動優化" onClick={() => { setModal('autoopt'); setMenuOpen(false); }} />
                 </MenuSection>
                 <div className="h-px bg-stone-200 dark:bg-stone-800 my-1" />
                 <MenuSection title="管理">
                   <MenuBtn icon={<BarChart3 size={15} />} label="專案統計" onClick={() => { setShowStats(true); setMenuOpen(false); }} />
                   <MenuBtn icon={<Rows3 size={15} />} label="章節編排" onClick={() => { setModal('chapters'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<GitBranch size={15} />} label="分支地圖" onClick={() => { setModal('branchmap'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<RotateCcw size={15} />} label="備份 / 還原" onClick={() => { setShowBackup(true); setMenuOpen(false); }} />
                 </MenuSection>
                 <div className="h-px bg-stone-200 dark:bg-stone-800 my-1" />
                 <MenuSection title="匯出 / 匯入">
                   <MenuBtn icon={<Download size={15} />} label="儲存 JSON" onClick={() => { saveJSON(); setMenuOpen(false); }} />
                   <MenuBtn icon={<Upload size={15} />} label="載入 JSON" onClick={() => { fileRef.current?.click(); setMenuOpen(false); }} />
-                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 即時存檔" onClick={() => { exportProjectWord('current'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 正式稿" onClick={() => { exportProjectWord('canon'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 草稿" onClick={() => { exportProjectWord('working'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word" onClick={() => { exportProjectWord('current'); setMenuOpen(false); }} />
+                  <MenuBtn
+                    icon={<ChevronDown size={15} className={`transition-transform ${moreExports ? 'rotate-180' : ''}`} />}
+                    label={moreExports ? '收起更多格式' : '更多格式…'}
+                    onClick={() => setMoreExports(v => !v)}
+                  />
+                  {moreExports && (
+                    <>
+                      <MenuBtn icon={<FileText size={15} />} label="Word — 正式稿" onClick={() => { exportProjectWord('canon'); setMenuOpen(false); }} />
+                      <MenuBtn icon={<FileText size={15} />} label="Word — 草稿" onClick={() => { exportProjectWord('working'); setMenuOpen(false); }} />
+                    </>
+                  )}
                 </MenuSection>
               </div>
             )}
@@ -288,22 +304,25 @@ function AppInner() {
         <div className="ml-auto flex items-center gap-2">
           <button
             onClick={toggleModel}
-            title="切換寫作模型（Sonnet 跑量 / Opus 拼品質）"
+            title="切換寫作模型（⚡ 快速＝Sonnet 跑量 / ✨ 精緻＝Opus 拼品質）"
             className="px-2.5 py-1.5 rounded-lg text-xs font-bold tracking-wide bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
           >
-            {claudeModel.includes('opus') ? 'Opus' : 'Sonnet'}
+            {claudeModel.includes('opus') ? '✨ 精緻' : '⚡ 快速'}
           </button>
-          <span
-            title={claudeStatus.available ? 'Claude 訂閱就緒' : (claudeStatus.reachable ? '後端在，但 claude CLI 未登入' : '本機後端未啟動（跑 start-novel.bat）')}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold ${
+          {/* 狀態燈可點：離線時給出路（怎麼啟動＋一鍵重試），不再是死燈 */}
+          <button
+            type="button"
+            onClick={() => setShowBackendHelp(true)}
+            title={claudeStatus.available ? 'Claude 訂閱就緒（點擊看詳情）' : '點擊查看怎麼啟動後端'}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
               claudeStatus.available
-                ? 'bg-emerald-500/10 text-emerald-600'
-                : 'bg-amber-500/10 text-amber-600'
+                ? 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20'
+                : 'bg-amber-500/10 text-amber-600 hover:bg-amber-500/20'
             }`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${claudeStatus.available ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
             {claudeStatus.available ? 'Claude' : (claudeStatus.reachable ? '未登入' : '後端離線')}
-          </span>
+          </button>
 
           {/* Gemini key（選填，只給 RAG 檢索 + 生圖用）*/}
           {!apiKey ? (
@@ -315,6 +334,48 @@ function AppInner() {
             <button onClick={() => setShowKeyInput(true)} title="修改 API Key" className="p-2 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg">
               <Key size={14} />
             </button>
+          )}
+          {showBackendHelp && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-sm" onClick={() => setShowBackendHelp(false)}>
+              <div className="bg-white dark:bg-stone-900 p-6 rounded-2xl shadow-2xl border border-stone-200 dark:border-stone-800 w-[26rem] max-w-[92vw] space-y-4" onClick={e => e.stopPropagation()}>
+                <h3 className="font-headline italic text-lg text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <span className={`w-2 h-2 rounded-full ${claudeStatus.available ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
+                  Claude 後端狀態
+                </h3>
+                <p className="text-sm leading-relaxed text-stone-600 dark:text-stone-300">
+                  {claudeStatus.available
+                    ? '一切就緒：文字生成走你的 Claude 訂閱，可以開始寫了。'
+                    : claudeStatus.reachable
+                      ? '後端有開，但 claude CLI 還沒登入。請開一個終端機執行 claude 並完成登入，再按下方重新檢查。'
+                      : '本機後端還沒啟動。文字生成需要它把請求轉給你的 Claude 訂閱。'}
+                </p>
+                {!claudeStatus.reachable && (
+                  <div className="rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 p-4 text-sm leading-relaxed text-stone-600 dark:text-stone-300 space-y-1.5">
+                    <div className="font-semibold text-stone-800 dark:text-stone-100">怎麼啟動（一次搞定）</div>
+                    <div>1. 打開專案資料夾</div>
+                    <div>2. 點兩下 <code className="rounded bg-stone-200 dark:bg-stone-800 px-1.5 py-0.5 text-[13px]">start-novel.bat</code></div>
+                    <div>3. 它會自動開後端＋前端＋瀏覽器，等狀態燈變綠即可</div>
+                  </div>
+                )}
+                <div className="flex gap-3">
+                  <button
+                    onClick={async () => {
+                      setCheckingBackend(true);
+                      const s = await checkClaude();
+                      setClaudeStatus(s);
+                      setCheckingBackend(false);
+                      if (s.available) toast.success('Claude 後端已就緒！');
+                      else toast.warn(s.reachable ? '後端在，但 claude CLI 還沒登入。' : '還是連不到後端，請先跑 start-novel.bat。');
+                    }}
+                    disabled={checkingBackend}
+                    className="flex-1 btn-primary-editorial py-2.5 rounded-xl text-sm font-bold disabled:opacity-50"
+                  >
+                    {checkingBackend ? '檢查中…' : '重新檢查'}
+                  </button>
+                  <button onClick={() => setShowBackendHelp(false)} className="px-4 py-2.5 text-sm text-stone-500 hover:text-stone-800 dark:hover:text-stone-200">關閉</button>
+                </div>
+              </div>
+            </div>
           )}
           {showKeyInput && (
             <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-sm">
@@ -365,23 +426,28 @@ function AppInner() {
         </div>
         {viewMode === 'storyboard' && (
           <div className="flex min-h-[calc(100dvh-3.5rem)] w-full flex-col bg-[var(--surface-container-lowest)] dark:bg-[var(--ds-background)]">
-            <StoryboardView 
-              onSelectScene={(actId, sceneId) => {
-                dispatch({ type: 'SELECT_SCENE', actId, sceneId });
-                setViewMode('scene');
-                setSidebarCollapsed(false);
-              }} 
-            />
+            <Suspense fallback={<div className="p-8 text-sm text-stone-400">載入看板…</div>}>
+              <StoryboardView
+                onSelectScene={(actId, sceneId) => {
+                  dispatch({ type: 'SELECT_SCENE', actId, sceneId });
+                  setViewMode('scene');
+                  setSidebarCollapsed(false);
+                }}
+              />
+            </Suspense>
           </div>
         )}
         {viewMode === 'brainstorm' && (
           <div className="flex min-h-[calc(100dvh-3.5rem)] w-full flex-col">
-             <BrainstormView />
+            <Suspense fallback={<div className="p-8 text-sm text-stone-400">載入腦暴…</div>}>
+              <BrainstormView />
+            </Suspense>
           </div>
         )}
       </div>
       <input ref={fileRef} type="file" accept=".json" className="hidden" onChange={loadNovel} />
 
+      <Suspense fallback={null}>
       {showSearch && (
         <SearchModal
           onClose={() => setShowSearch(false)}
@@ -399,6 +465,7 @@ function AppInner() {
       )}
 
       {showStats && <StatsModal onClose={() => setShowStats(false)} />}
+      {showBackup && <BackupModal onClose={() => setShowBackup(false)} />}
 
       {modal === 'lorebook' && <LorebookModal onClose={() => setModal(null)} />}
       {modal === 'relationships' && <RelationshipModal onClose={() => setModal(null)} />}
@@ -413,11 +480,11 @@ function AppInner() {
       {modal?.type === 'char' && (
         <CharacterModal charId={modal.id} onClose={() => setModal(null)} />
       )}
-      {modal === 'autoopt' && <AutoOptimizerModal onClose={() => setModal(null)} />}
       {modal === 'charcoach' && <CharacterCoachModal onClose={() => setModal(null)} />}
       {modal === 'chapters' && <ChaptersModal onClose={() => setModal(null)} />}
       {modal === 'branchmap' && <BranchMapModal onClose={() => setModal(null)} />}
       {showQuickStart && <QuickStartModal onClose={() => setShowQuickStart(false)} />}
+      </Suspense>
     </div>
   );
 }
@@ -428,6 +495,8 @@ export default function App() {
       <NovelProvider>
         <AppInner />
         <AutoMemoryWorker />
+        <AutoHandoffWorker />
+        <AutoReflectWorker />
       </NovelProvider>
     </ToastProvider>
   );

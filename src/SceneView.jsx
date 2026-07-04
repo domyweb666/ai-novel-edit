@@ -1,96 +1,36 @@
 import React, { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
   Play, RefreshCw, BookOpen, Sparkles, Brain, Feather,
-  GitBranch, Settings2, Settings, ChevronDown, ChevronUp, Users, Archive, Link2, Flag, Save, Columns3, Crown, Workflow, SlidersHorizontal, Zap, Layers, Check, RotateCcw,
+  Settings2, Settings, ChevronDown, ChevronUp, Users, Archive, Link2, Flag, SlidersHorizontal, Zap, Check,
   Image as ImageIcon, X, Download, BarChart3,
 } from 'lucide-react';
 import { useNovel } from './context';
 import { callLLM, callLLMCached, buildEnglishImagePrompt, generateImagenImage, isClaudeReady } from './api';
 import { useNovelStore } from './store';
-import RichTextEditor from './RichTextEditor';
 import {
-  buildSystemPrompt,
   buildStableSystemPrompt,
   buildVolatileContext,
   buildUserMessage,
-  buildReflectionPrompts,
+  buildReflectionV2Prompts,
   buildMemorySummaryPrompts,
   buildRelationshipEvolutionPrompts,
   buildActBatchReflectionPrompts,
   buildImageContextZh,
   buildHandoffPrompts,
+  buildConsistencyCheckPrompts,
+  visibleHistory,
 } from './prompts';
-import { PALETTE, getColor } from './colors';
+import { resolveLore } from './resolveLore';
+import { useAutoWrite } from './useAutoWrite';
+import { putImage, getImageURL } from './imageStore';
+import { isAutoReflectOn, setAutoReflect } from './autoReflectFlag';
+import ImageThumb from './ImageThumb';
+import MessageList from './MessageList';
+import SceneConfig from './SceneConfig';
+import SceneImagesPanel from './SceneImagesPanel';
+import VersionDock from './VersionDock';
+import { getColor } from './colors';
 import { toast } from './Toast';
-
-// ── Strip HTML tags for plain-text display ──────────────────────────
-const stripHtml = (html) => {
-  if (!html) return '';
-  const d = document.createElement('div');
-  d.innerHTML = html;
-  return d.textContent || '';
-};
-
-// ── Render text: *action* → italic ───────────────────────────────────
-function renderText(text) {
-  return text.split(/(\*[^*\n]+\*)/).map((part, i) =>
-    part.startsWith('*') && part.endsWith('*') ? (
-      <em
-        key={i}
-        className="text-stone-500 dark:text-stone-500 not-italic text-[0.95em] leading-[1.75] font-normal"
-      >
-        {part.slice(1, -1)}
-      </em>
-    ) : (
-      <span key={i}>{part}</span>
-    ),
-  );
-}
-
-/** 單行內：敘述較淡、「」內對話加粗加深（依範本層級） */
-function renderLineSegments(line) {
-  const segments = String(line).split(/(「[\s\S]*?」)/g);
-  return segments.map((segment, i) => {
-    if (!segment) return null;
-    const isDialogue = segment.startsWith('「') && segment.endsWith('」');
-    const inner = renderText(segment);
-    if (isDialogue) {
-      return (
-        <span key={i} className="font-semibold text-stone-900 dark:text-stone-50">
-          {inner}
-        </span>
-      );
-    }
-    return (
-      <span key={i} className="font-normal text-stone-600 dark:text-stone-400">
-        {inner}
-      </span>
-    );
-  });
-}
-
-function renderParagraphInline(para) {
-  const lines = String(para).split('\n');
-  return lines.map((line, li) => (
-    <React.Fragment key={li}>
-      {li > 0 ? <br /> : null}
-      {renderLineSegments(line)}
-    </React.Fragment>
-  ));
-}
-
-/** 場景訊息正文：段落間距 + 對話／敘述對比 */
-function renderStoryMessageBody(text) {
-  if (!text?.trim()) return null;
-  return text
-    .split(/\n\s*\n/)
-    .filter(p => p.trim())
-    .map((para, pi) => (
-      <p key={pi} className={`text-pretty leading-[1.88]${pi > 0 ? ' mt-6' : ''}`}>
-        {renderParagraphInline(para)}
-      </p>
-    ));
-}
 
 // ─────────────────────────────────────────────────────────────────────
 const SceneView = forwardRef(function SceneView(
@@ -129,30 +69,21 @@ const SceneView = forwardRef(function SceneView(
 
   const [generating, setGenerating] = useState(false);
   const [generatingId, setGeneratingId] = useState(null);
-  const [editingMsgId, setEditingMsgId] = useState(null);
-  const [editDraft, setEditDraft] = useState('');
-  const streamingMessage = useNovelStore(s => s.streamingMessage);
   const [reflecting, setReflecting] = useState(null); // charId or null
   const [evolvingRel, setEvolvingRel] = useState(false);
   const [endingAct, setEndingAct] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [narratorInput, setNarratorInput] = useState('');
+  // 單一視角：空 = 全體聽得到；非空 = 只有這些角色（＋發話者）聽得到（悄悄話／內心 OS）
+  const [audienceIds, setAudienceIds] = useState([]);
+  const [autoReflectUI, setAutoReflectUI] = useState(isAutoReflectOn());
+  const [checkingConsistency, setCheckingConsistency] = useState(false);
+  const [flaggedMsgs, setFlaggedMsgs] = useState({}); // { [msgId]: issues[] }
+  const [finishingScene, setFinishingScene] = useState(false); // 「完成本場」一鍵收尾進行中
+  const [maintOpen, setMaintOpen] = useState(false); // 維護工具列（低頻手動操作）收合
   // Auto-collapse config when scene already has setting & characters filled in
   const sceneReady = rawCurrentScene?.setting?.trim() && (rawCurrentScene?.presentCharacterIds ?? []).length > 0;
   const [configOpen, setConfigOpen] = useState(!sceneReady);
-  const [autoRounds, setAutoRounds] = useState(4);
-  const [autoMode, setAutoMode] = useState('round_robin'); // round_robin | random
-  const [autoRunning, setAutoRunning] = useState(false);
-  const [autoNarratorEvery, setAutoNarratorEvery] = useState(0); // 0 = off
-  const [autoNarratorTemplate, setAutoNarratorTemplate] = useState('局勢突然出現新變化，空氣變得更緊繃。');
-  const [autoStopKeyword, setAutoStopKeyword] = useState('');
-  const [autoFromCanon, setAutoFromCanon] = useState(true);
-  const [autoMetrics, setAutoMetrics] = useState([]);
-  const autoStopRef = useRef(false);
-  const [selectedVersionId, setSelectedVersionId] = useState('');
-  const [diffA, setDiffA] = useState('');
-  const [diffB, setDiffB] = useState('');
-  const [showDiff, setShowDiff] = useState(false);
   /** 收合自動推演、版本、次要動作，讓主畫面更聚焦（參考簡潔寫作介面） */
   const [dockExpanded, setDockExpanded] = useState(false);
   const [isExpertMode, setIsExpertMode] = useState(false);
@@ -161,6 +92,33 @@ const SceneView = forwardRef(function SceneView(
   const [imgModal, setImgModal] = useState(null); // { dataUrl, kind, promptEn }
   const [imgLoading, setImgLoading] = useState(false);
   const chatEndRef = useRef(null);
+
+  const ensureSceneWritable = () => {
+    if (!currentScene?.canonLocked) return true;
+    toast.warn('此場景已啟用「正式稿鎖定」，請先解除鎖定或從版本開分支。');
+    return false;
+  };
+
+  const getVersion = (id) => (currentScene?.versions ?? []).find(v => v.id === id) ?? null;
+
+  // 自動推演（單場景 AutoRun）＋ book-level「自動寫本幕」：狀態與流程都在 hook 裡
+  const {
+    autoRounds, setAutoRounds,
+    autoMode, setAutoMode,
+    autoRunning,
+    autoNarratorEvery, setAutoNarratorEvery,
+    autoNarratorTemplate, setAutoNarratorTemplate,
+    autoStopKeyword, setAutoStopKeyword,
+    autoFromCanon, setAutoFromCanon,
+    autoMetrics,
+    actRunning,
+    runAuto, stopAuto, runActAuto,
+  } = useAutoWrite({
+    currentScene, currentAct, characters, relationships, lorebook, apiKey, loreMode,
+    dispatch, ensureSceneWritable, getVersion,
+    setGenerating, setGeneratingId,
+    onAutoStart: () => setDockExpanded(true),
+  });
 
   useImperativeHandle(ref, () => ({
     openSceneConfig: () => {
@@ -173,6 +131,9 @@ const SceneView = forwardRef(function SceneView(
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [currentScene?.history, generating]);
+
+  // 換場景時把「聽眾」重置為全體，避免上一場的悄悄話設定殘留
+  useEffect(() => { setAudienceIds([]); }, [currentSceneId]);
 
   const runImageGen = useCallback(
     async kind => {
@@ -189,7 +150,15 @@ const SceneView = forwardRef(function SceneView(
         const en = await buildEnglishImagePrompt(kind, ctx);
         const aspectRatio = kind === 'character' ? '3:4' : '16:9';
         const dataUrl = await generateImagenImage(key, en, { aspectRatio });
-        setImgModal({ dataUrl, kind, promptEn: en });
+        // 持久化：blob 進 imageStore，場景只存輕量 imageId 引用（不塞 base64 進 persist）
+        let imageId = null;
+        try {
+          imageId = await putImage(dataUrl);
+          useNovelStore.getState().addSceneImage(currentScene.sceneId, { id: imageId, kind, promptEn: en, createdAt: Date.now() });
+        } catch (err) {
+          console.warn('persist image failed', err);
+        }
+        setImgModal({ dataUrl, kind, promptEn: en, imageId });
       } catch (e) {
         toast.error('生圖失敗：' + e.message);
       } finally {
@@ -199,43 +168,17 @@ const SceneView = forwardRef(function SceneView(
     [apiKey, currentScene, currentAct, characters],
   );
 
-  // ── Generate character response ─────────────────────────────────
-  const generateOne = useCallback(async (char, historyOverride = null, sceneOverride = null) => {
-    const key = apiKey.trim();
-    if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請確認後端視窗已啟動，且已用 claude 登入'); return; }
-    if (!currentScene) return;
-    try {
-      const sceneInput = sceneOverride ?? currentScene;
-      const historyInput = historyOverride ?? sceneInput.history;
+  const downloadImage = async (im) => {
+    if (!im) return;
+    const url = im.dataUrl || await getImageURL(im.imageId);
+    if (!url) { toast.error('找不到圖片檔'); return; }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `novel-${im.kind || 'image'}-${Date.now()}.png`;
+    a.click();
+  };
 
-      let relevantLore = lorebook;
-      if (loreMode === 'rag') {
-        try {
-          const { retrieveRelevantLore } = await import('./rag.js');
-          const contextText = [sceneInput.setting, sceneInput.plotGoal, ...historyInput.slice(-10).map(h => h.text)].join(' ');
-          relevantLore = await retrieveRelevantLore(key, contextText, lorebook, 5, (id, vec) => {
-            useNovelStore.getState().updateLorebookEmbedding(id, vec);
-          });
-        } catch (err) {
-          console.warn("RAG error, fallback to full lorebook", err);
-        }
-      }
-
-      // Context Caching：穩定部分快取，變動部分每次送
-      const stablePrompt = buildStableSystemPrompt({
-        char, characters, relationships, lorebook: relevantLore, scene: sceneInput, loreMode, history: historyInput,
-      });
-      const volatileCtx = buildVolatileContext({ scene: sceneInput, act: currentAct });
-      const user = buildUserMessage({ char, scene: sceneInput, act: currentAct, history: historyInput });
-      const fullUser = volatileCtx + '\n\n' + user;
-      const text = await callLLMCached(stablePrompt, fullUser);
-      return text || '（角色沉默不語……）';
-    } catch (e) {
-      toast.error('生成失敗：' + e.message);
-      return null;
-    }
-  }, [apiKey, currentScene, currentAct, characters, relationships, lorebook, dispatch]);
-
+  // ── 手動讓某角色接一句 ─────────────────────────────────────────
   const generate = useCallback(async (char) => {
     if (!ensureSceneWritable()) return;
     setGenerating(true);
@@ -250,18 +193,7 @@ const SceneView = forwardRef(function SceneView(
       const sceneInput = currentScene;
       const historyInput = sceneInput.history;
 
-      let relevantLore = lorebook;
-      if (loreMode === 'rag') {
-        try {
-          const { retrieveRelevantLore } = await import('./rag.js');
-          const contextText = [sceneInput.setting, sceneInput.plotGoal, ...historyInput.slice(-10).map(h => h.text)].join(' ');
-          relevantLore = await retrieveRelevantLore(key, contextText, lorebook, 5, (id, vec) => {
-            useNovelStore.getState().updateLorebookEmbedding(id, vec);
-          });
-        } catch (err) {
-          console.warn("RAG error, fallback to full lorebook", err);
-        }
-      }
+      const relevantLore = await resolveLore({ key, loreMode, lorebook, scene: sceneInput, history: historyInput });
 
       // Context Caching：穩定部分快取，變動部分每次送
       const stablePrompt = buildStableSystemPrompt({
@@ -286,6 +218,7 @@ const SceneView = forwardRef(function SceneView(
           speakerName: char.name,
           text: fullText,
           isNarrator: false,
+          ...(audienceIds.length ? { audience: [...audienceIds] } : {}),
         },
       });
     } catch (e) {
@@ -295,279 +228,103 @@ const SceneView = forwardRef(function SceneView(
       setGeneratingId(null);
       useNovelStore.getState().setStreamingMessage(null);
     }
-  }, [apiKey, currentScene, currentAct, characters, relationships, lorebook, dispatch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiKey, currentScene, currentAct, characters, relationships, lorebook, loreMode, dispatch, audienceIds]);
 
-  const runAuto = async () => {
-    if (!ensureSceneWritable()) return;
+  // ── 一鍵「繼續」：自動挑下一位發言者（接在上一位之後輪流），不用想該誰說話 ──
+  const continueNext = () => {
+    if (!presentChars.length) { toast.warn('請先在場景設定中選擇在場角色'); return; }
+    const hist = currentScene?.history ?? [];
+    const lastSpeakerId = [...hist].reverse().find(m => !m.isNarrator)?.speakerId;
+    const idx = presentChars.findIndex(c => c.id === lastSpeakerId);
+    const next = presentChars[(idx + 1) % presentChars.length]; // 找不到（-1）就從第一位開始
+    generate(next);
+  };
+
+  // ── 一鍵「完成本場」：壓縮小抄 → 關係演化 → 反思在場角色 → 帶入下一場並跳轉 ──
+  const finishScene = async () => {
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
-    if (!currentScene) return;
-    const actors = presentChars;
-    if (!actors.length) { toast.warn('請先設定在場角色'); return; }
-    const rounds = Math.max(1, Math.min(20, Number(autoRounds) || 1));
-    const narratorEvery = Math.max(0, Math.min(20, Number(autoNarratorEvery) || 0));
-    const stopKeyword = autoStopKeyword.trim();
-
-    autoStopRef.current = false;
-    setAutoRunning(true);
-    setDockExpanded(true);
-    setGenerating(true);
-    setAutoMetrics([]);
-    let baseScene = currentScene;
-    if (autoFromCanon && currentScene.canonVersionId) {
-      const canonVer = getVersion(currentScene.canonVersionId);
-      if (canonVer) {
-        baseScene = {
-          ...currentScene,
-          setting: canonVer.snapshot.setting,
-          plotGoal: canonVer.snapshot.plotGoal,
-          presentCharacterIds: [...(canonVer.snapshot.presentCharacterIds ?? currentScene.presentCharacterIds)],
-          history: [...(canonVer.snapshot.history ?? [])],
-          proseOutput: canonVer.snapshot.proseOutput || '',
-        };
-      }
-    }
-
-    let virtualHistory = [...baseScene.history];
-    const evalRound = (msgText, historyNow) => {
-      const last = historyNow.filter(m => !m.isNarrator).slice(-2);
-      const prevText = last.length > 1 ? (last[last.length - 2]?.text || '') : '';
-      const overlap = (() => {
-        const a = new Set(prevText.split(/[\s，。！？、,.!?]/).filter(Boolean));
-        const b = new Set(msgText.split(/[\s，。！？、,.!?]/).filter(Boolean));
-        if (!a.size || !b.size) return 0;
-        let inter = 0;
-        b.forEach(x => { if (a.has(x)) inter++; });
-        return inter / b.size;
-      })();
-      const repetition = Math.max(0, Math.min(100, Math.round((1 - overlap) * 100)));
-      const goalWords = (baseScene.plotGoal || '').split(/[\s，。！？、,.!?]/).filter(w => w.length > 1);
-      const hit = goalWords.length ? goalWords.filter(w => msgText.includes(w)).length / goalWords.length : 0.5;
-      const goalAlign = Math.max(0, Math.min(100, Math.round(hit * 100)));
-      const progression = Math.max(0, Math.min(100, Math.round((msgText.length / 220) * 100)));
-      const ooc = /AI|語言模型|無法|我不能/.test(msgText) ? 20 : 95;
-      return { repetition, goalAlign, progression, ooc };
-    };
+    if (!currentScene || !currentAct) return;
+    const histLen = (currentScene.history ?? []).length;
+    if (histLen < 4) { toast.info('本場對話還太短，再推進幾句再收尾吧。'); return; }
+    if (!window.confirm(`完成「${currentScene.title}」？\n將自動：壓縮進度小抄 → 更新角色關係與狀態 → 帶入下一場並跳轉。`)) return;
+    setFinishingScene(true);
     try {
-      for (let i = 0; i < rounds; i++) {
-        if (autoStopRef.current) break;
-        const actor =
-          autoMode === 'random'
-            ? actors[Math.floor(Math.random() * actors.length)]
-            : actors[i % actors.length];
-        setGeneratingId(actor.id);
-        const text = await generateOne(actor, virtualHistory, baseScene);
-        if (!text) break;
-        const msg = {
-          id: `${Date.now()}_${i}`,
-          speakerId: actor.id,
-          speakerName: actor.name,
-          text,
-          isNarrator: false,
-        };
-        virtualHistory = [...virtualHistory, msg];
-        dispatch({ type: 'ADD_MSG', sceneId: currentScene.sceneId, message: msg });
-        const m = evalRound(msg.text, virtualHistory);
-        setAutoMetrics(prev => [...prev, { round: i + 1, ...m, speaker: actor.name }]);
+      toast.info('1/4 壓縮本場進度…');
+      const { system, user } = buildHandoffPrompts(currentScene, currentAct);
+      const summary = ((await callLLM(system, user)) || '').trim();
+      if (summary) useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary, histLen);
 
-        // Stop condition: keyword hit in latest generated text
-        if (stopKeyword && msg.text.includes(stopKeyword)) {
-          dispatch({
-            type: 'ADD_MSG',
-            sceneId: currentScene.sceneId,
-            message: {
-              id: `${Date.now()}_stop_${i}`,
-              speakerId: 'narrator',
-              speakerName: '旁白 / 事件',
-              text: `── 命中停止條件「${stopKeyword}」，AutoRun 已停止 ──`,
-              isNarrator: true,
-            },
-          });
-          break;
-        }
+      toast.info('2/4 更新角色關係…');
+      try { await evolveRelationships(); } catch { /* 關係演化失敗不擋收尾 */ }
 
-        // Every N rounds inject narrator event to avoid idle chatting
-        if (narratorEvery > 0 && (i + 1) % narratorEvery === 0 && i + 1 < rounds) {
-          const narrText = autoNarratorTemplate.trim() || '局勢突然出現新變化，空氣變得更緊繃。';
-          const nmsg = {
-            id: `${Date.now()}_narr_${i}`,
-            speakerId: 'narrator',
-            speakerName: '旁白 / 事件',
-            text: narrText,
-            isNarrator: true,
-          };
-          virtualHistory = [...virtualHistory, nmsg];
-          dispatch({ type: 'ADD_MSG', sceneId: currentScene.sceneId, message: nmsg });
-        }
-
-        await new Promise(r => setTimeout(r, 250));
+      toast.info('3/4 更新角色狀態…');
+      for (const char of presentChars) {
+        try { await reflectState(char, { silent: true }); } catch { /* 單角失敗不擋收尾 */ }
       }
+
+      toast.info('4/4 準備下一場…');
+      const scenesInAct = currentAct.scenes ?? [];
+      const idx = scenesInAct.findIndex(s => s.sceneId === currentScene.sceneId);
+      const nextScene = idx >= 0 ? scenesInAct[idx + 1] : null;
+      if (nextScene) {
+        if (summary) useNovelStore.getState().setSceneIncoming(nextScene.sceneId, summary);
+        dispatch({ type: 'SELECT_SCENE', actId: currentAct.actId, sceneId: nextScene.sceneId });
+        toast.success(`本場完成！已切換到「${nextScene.title}」並帶入前情。`);
+      } else {
+        // ADD_SCENE 會自動把這場剛壓好的小抄帶進新場景的前情提要
+        dispatch({ type: 'ADD_SCENE', actId: currentAct.actId });
+        toast.success('本場完成！已建立下一場並帶入前情。');
+      }
+    } catch (e) {
+      toast.error('完成本場失敗：' + e.message);
     } finally {
-      setGenerating(false);
-      setGeneratingId(null);
-      setAutoRunning(false);
+      setFinishingScene(false);
     }
   };
 
-  const stopAuto = () => {
-    autoStopRef.current = true;
-  };
-
-  const ensureSceneWritable = () => {
-    if (!currentScene?.canonLocked) return true;
-    toast.warn('此場景已啟用「正式稿鎖定」，請先解除鎖定或從版本開分支。');
-    return false;
-  };
-
-  const saveSceneVersion = () => {
+  // 手動把上一場的進度帶進本場「前情提要」（換場不失憶）
+  const bridgeFromPrev = () => {
     if (!currentScene) return;
-    const verNo = (currentScene.versions?.length ?? 0) + 1;
-    const name = window.prompt('版本名稱（可留空自動命名）', `${currentScene.title} V${verNo}`) ?? '';
-    const note = window.prompt('版本備註（可選）', '') ?? '';
-    dispatch({ type: 'SAVE_SCENE_VERSION', sceneId: currentScene.sceneId, name: name.trim(), note: note.trim() });
-  };
-
-  const getVersion = (id) => (currentScene?.versions ?? []).find(v => v.id === id) ?? null;
-
-  const buildHistoryLines = (history = []) =>
-    history.map(m => (m.isNarrator ? `[事件] ${m.text}` : `${m.speakerName}：${m.text}`));
-
-  const computeDiffSummary = () => {
-    const a = getVersion(diffA);
-    const b = getVersion(diffB);
-    if (!a || !b) return null;
-
-    const ah = a.snapshot.history ?? [];
-    const bh = b.snapshot.history ?? [];
-    const aLines = buildHistoryLines(ah);
-    const bLines = buildHistoryLines(bh);
-    const max = Math.max(aLines.length, bLines.length);
-    let changed = 0;
-    for (let i = 0; i < max; i++) {
-      if ((aLines[i] ?? '') !== (bLines[i] ?? '')) changed++;
+    const allScenes = acts.flatMap(a => a.scenes);
+    const idx = allScenes.findIndex(s => s.sceneId === currentScene.sceneId);
+    const prev = idx > 0 ? allScenes[idx - 1] : null;
+    if (!prev) { toast.info('這是第一場，沒有上一場可帶入。'); return; }
+    let ctx = (prev.handoffSummary || '').trim();
+    if (!ctx) {
+      ctx = (prev.history ?? []).slice(-8)
+        .map(m => (m.isNarrator ? `[事件] ${m.text}` : `${m.speakerName}：${m.text}`)).join('\n');
     }
-
-    const aSet = new Set(aLines);
-    const bSet = new Set(bLines);
-    const added = bLines.filter(line => !aSet.has(line)).slice(0, 20);
-    const removed = aLines.filter(line => !bSet.has(line)).slice(0, 20);
-
-    const countBySpeaker = (history) => {
-      const m = {};
-      history.filter(x => !x.isNarrator).forEach(x => {
-        m[x.speakerName] = (m[x.speakerName] || 0) + 1;
-      });
-      return m;
-    };
-    const ratioA = countBySpeaker(ah);
-    const ratioB = countBySpeaker(bh);
-    const speakers = [...new Set([...Object.keys(ratioA), ...Object.keys(ratioB)])];
-    const ratioDiff = speakers.map(name => ({
-      name,
-      a: ratioA[name] || 0,
-      b: ratioB[name] || 0,
-      delta: (ratioB[name] || 0) - (ratioA[name] || 0),
-    }));
-
-    return {
-      a,
-      b,
-      settingChanged: (a.snapshot.setting ?? '') !== (b.snapshot.setting ?? ''),
-      goalChanged: (a.snapshot.plotGoal ?? '') !== (b.snapshot.plotGoal ?? ''),
-      castChanged:
-        JSON.stringify(a.snapshot.presentCharacterIds ?? []) !== JSON.stringify(b.snapshot.presentCharacterIds ?? []),
-      aCount: ah.length,
-      bCount: bh.length,
-      changedLines: changed,
-      aLast: aLines[aLines.length - 1] ?? '（無）',
-      bLast: bLines[bLines.length - 1] ?? '（無）',
-      added,
-      removed,
-      ratioDiff,
-    };
+    if (!ctx) { toast.info('上一場沒有可帶入的內容（可先在上一場壓縮進度）。'); return; }
+    useNovelStore.getState().setSceneIncoming(currentScene.sceneId, ctx);
+    toast.success(`已把「${prev.title}」的進度帶入本場前情提要。`);
   };
 
-  const setCanonFromDiff = () => {
-    const d = computeDiffSummary();
-    if (!d) return;
-    dispatch({ type: 'SET_SCENE_CANON_VERSION', sceneId: currentScene.sceneId, versionId: d.b.id });
-    toast.success(`已將「${d.b.name}」設為此場景正式稿主線版本。`);
-  };
-
-  const loadSceneVersion = () => {
-    if (!currentScene || !selectedVersionId) return;
-    if (currentScene.canonLocked) {
-      toast.warn('此場景已啟用正式稿鎖定，請先解除鎖定後再載入版本。');
-      return;
+  // 輕量一致性檢查：檢查最新一句角色發言是否矛盾/穿幫，命中就標紅（不自動改）
+  const consistencyCheckLast = async () => {
+    if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
+    const hist = currentScene?.history ?? [];
+    const last = [...hist].reverse().find(m => !m.isNarrator);
+    if (!last) { toast.info('沒有可檢查的角色發言。'); return; }
+    const char = characters.find(c => c.id === last.speakerId);
+    if (!char) { toast.info('找不到這句的角色設定。'); return; }
+    setCheckingConsistency(true);
+    try {
+      const { system, user } = buildConsistencyCheckPrompts(char, last.text, currentScene);
+      const raw = await callLLM(system, user);
+      const data = parseJSONSafe(raw);
+      if (data && data.ok === false && Array.isArray(data.issues) && data.issues.length) {
+        setFlaggedMsgs(prev => ({ ...prev, [last.id]: data.issues }));
+        toast.warn(`可能有連續性問題：${data.issues[0]}`);
+      } else {
+        setFlaggedMsgs(prev => { const n = { ...prev }; delete n[last.id]; return n; });
+        toast.success('最新一句沒有明顯矛盾或穿幫。');
+      }
+    } catch (e) {
+      toast.error('一致性檢查失敗：' + e.message);
+    } finally {
+      setCheckingConsistency(false);
     }
-    if (!window.confirm('載入版本會覆蓋目前場景內容，確定要繼續嗎？')) return;
-    dispatch({ type: 'LOAD_SCENE_VERSION', sceneId: currentScene.sceneId, versionId: selectedVersionId });
-  };
-
-  const forkFromVersion = () => {
-    if (!currentScene || !selectedVersionId) return;
-    const ver = (currentScene.versions ?? []).find(v => v.id === selectedVersionId);
-    if (!ver) return;
-    dispatch({
-      type: 'FORK_SCENE_FROM_VERSION',
-      sceneId: currentScene.sceneId,
-      versionId: selectedVersionId,
-      title: `${currentScene.title}（${ver.name} 分支）`,
-    });
-  };
-
-  const returnToCanon = () => {
-    if (!currentScene?.canonVersionId) return;
-    if (currentScene.canonLocked) {
-      toast.warn('此場景已啟用正式稿鎖定，請先解除鎖定後再回到正式稿。');
-      return;
-    }
-    if (!window.confirm('要回到正式稿主線版本嗎？目前未保存內容將被覆蓋。')) return;
-    dispatch({
-      type: 'LOAD_SCENE_VERSION',
-      sceneId: currentScene.sceneId,
-      versionId: currentScene.canonVersionId,
-    });
-  };
-
-  const enableWorkingDraft = () => {
-    if (!rawCurrentScene) return;
-    dispatch({ type: 'ENABLE_WORKING_DRAFT', sceneId: rawCurrentScene.sceneId });
-  };
-  const disableWorkingDraft = () => {
-    if (!rawCurrentScene) return;
-    dispatch({ type: 'DISABLE_WORKING_DRAFT', sceneId: rawCurrentScene.sceneId });
-  };
-  const promoteWorkingToCanon = () => {
-    if (!rawCurrentScene?.workingDraft?.enabled) return;
-    if (!window.confirm('將草稿提升為正式稿主線？')) return;
-    dispatch({ type: 'PROMOTE_WORKING_TO_CANON', sceneId: rawCurrentScene.sceneId });
-  };
-  const resetWorkingFromCanon = () => {
-    if (!rawCurrentScene?.workingDraft?.enabled) return;
-    if (!window.confirm('重置草稿為正式稿版本內容？')) return;
-    dispatch({ type: 'RESET_WORKING_FROM_CANON', sceneId: rawCurrentScene.sceneId });
-  };
-
-  const forkFromCanon = () => {
-    if (!currentScene?.canonVersionId) {
-      toast.warn('此場景尚未設定 Canon 版本。');
-      return;
-    }
-    const canonVer = getVersion(currentScene.canonVersionId);
-    if (!canonVer) {
-      toast.error('找不到 Canon 版本資料。');
-      return;
-    }
-    const branchTitle = window.prompt(
-      '分支場景名稱',
-      `${currentScene.title}（${canonVer.name} 工作分支）`,
-    ) ?? '';
-    dispatch({
-      type: 'FORK_SCENE_FROM_VERSION',
-      sceneId: currentScene.sceneId,
-      versionId: currentScene.canonVersionId,
-      title: (branchTitle || `${currentScene.title}（${canonVer.name} 工作分支）`).trim(),
-    });
   };
 
   // ── Add narrator event ──────────────────────────────────────────
@@ -584,20 +341,33 @@ const SceneView = forwardRef(function SceneView(
         speakerName: '旁白 / 事件',
         text: narratorInput.trim(),
         isNarrator: true,
+        ...(audienceIds.length ? { audience: [...audienceIds] } : {}),
       },
     });
     setNarratorInput('');
   };
 
-  // ── AI character state reflection ───────────────────────────────
-  const reflectState = async (char) => {
+  // ── AI 角色反思 V2：更新狀態 + 追加遭遇事件 + 記性格漂移（單一視角，不覆蓋核心）──
+  // opts.silent：批次呼叫（完成本場）時不逐角跳成功 toast
+  const reflectState = async (char, opts = {}) => {
     if (!isClaudeReady() || !currentScene?.history.length) return;
     setReflecting(char.id);
     try {
-      const { system, user } = buildReflectionPrompts(char, currentScene, currentAct);
-      const newState = await callLLM(system, user);
-      if (newState) {
-        dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: newState } });
+      const visible = visibleHistory(currentScene.history, char.id);
+      const { system, user } = buildReflectionV2Prompts(char, currentScene, currentAct, visible);
+      const raw = await callLLM(system, user);
+      const data = parseJSONSafe(raw);
+      const now = new Date().toISOString();
+      const store = useNovelStore.getState();
+      if (data && (data.state || data.event)) {
+        if (data.state?.trim()) dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: data.state.trim() } });
+        if (data.event?.trim()) store.appendCharEvent(char.id, { ts: now, sceneId: currentScene.sceneId, sceneTitle: currentScene.title, text: data.event.trim() });
+        if (data.drift && data.drift.trim()) store.appendCharDrift(char.id, { ts: now, note: data.drift.trim() });
+        store.setCharReflectMark(char.id, currentScene.sceneId, visible.length);
+        if (!opts.silent) toast.success(`已更新 ${char.name.split(' ')[0]} 的狀態${data.event?.trim() ? '，並記下一筆遭遇事件' : ''}${data.drift?.trim() ? '＋性格漂移' : ''}。`);
+      } else if (raw?.trim()) {
+        // 後援：AI 沒吐 JSON 就當純狀態文字用
+        dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: raw.trim() } });
       }
     } catch (e) {
       toast.error('狀態反思失敗：' + e.message);
@@ -639,12 +409,12 @@ const SceneView = forwardRef(function SceneView(
   };
 
   // ── Fork scene from a message index ────────────────────────────
-  const fork = (upToIndex) => {
-    if (!currentScene) return;
+  const fork = useCallback((upToIndex) => {
+    if (!currentSceneId) return;
     if (window.confirm('從這裡建立一個分支場景？（原場景不會被修改）')) {
-      dispatch({ type: 'FORK_SCENE', sceneId: currentScene.sceneId, upToIndex });
+      dispatch({ type: 'FORK_SCENE', sceneId: currentSceneId, upToIndex });
     }
-  };
+  }, [currentSceneId, dispatch]);
 
   const parseJSONSafe = (raw) => {
     try {
@@ -665,7 +435,7 @@ const SceneView = forwardRef(function SceneView(
       const { system, user } = buildHandoffPrompts(currentScene, currentAct);
       const summary = await callLLM(system, user);
       if (summary && summary.trim()) {
-        useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary.trim());
+        useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary.trim(), (currentScene.history ?? []).length);
         toast.success('本章進度小抄已更新：之後續寫會記得前面的劇情。');
       } else {
         toast.warn('沒有產生有效的進度摘要。');
@@ -734,6 +504,10 @@ const SceneView = forwardRef(function SceneView(
         const nextState = await callLLM(system, user);
         if (nextState?.trim()) {
           dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: nextState.trim() } });
+          useNovelStore.getState().appendCharEvent(char.id, {
+            ts: new Date().toISOString(), sceneId: null, sceneTitle: currentAct.title,
+            text: `「${currentAct.title}」告一段落：${nextState.trim().slice(0, 50)}`,
+          });
           count++;
         }
       }
@@ -784,6 +558,9 @@ const SceneView = forwardRef(function SceneView(
     (currentScene.presentCharacterIds ?? []).includes(c.id),
   );
 
+  const toggleAudience = (id) =>
+    setAudienceIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+
   return (
     <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--surface)] text-[var(--on-surface)]">
       <div className="flex w-full min-w-0 justify-center px-4 pt-6 pb-[clamp(18rem,40vh,32rem)]">
@@ -800,205 +577,34 @@ const SceneView = forwardRef(function SceneView(
         act={currentAct}
       />
 
+      {/* ── 場景配圖（持久化，代入情境） ─────────────────────────────── */}
+      <SceneImagesPanel scene={currentScene} onPreview={(im) => setImgModal({ imageId: im.id, kind: im.kind, promptEn: im.promptEn })} />
+
       {/* ── Dialogue Canvas ──────────────────────────────────────────── */}
-      <div className="min-h-[12rem] space-y-12 px-1 py-6 pb-14 sm:space-y-14 sm:px-4 sm:pb-20">
-        {(currentScene.history ?? []).length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-stone-600 gap-3 select-none">
-            <BookOpen size={44} className="text-stone-700" />
-            <p className="text-center text-base leading-relaxed text-stone-600 dark:text-stone-400">
-              在上方設定好場景後，<br />點擊下方按鈕讓角色開始行動
-            </p>
-          </div>
-        ) : (
-          (currentScene.history ?? []).map((msg, idx) => {
-            if (msg.isNarrator) {
-              return (
-                <div
-                  key={msg.id}
-                  className="group my-10 flex w-full min-w-0 items-center gap-2 sm:gap-4 animate-appear"
-                  style={{ '--delay': `${Math.min(idx * 0.03, 0.3)}s` }}
-                >
-                  <div className="relative flex min-w-0 flex-1 justify-center py-1">
-                    <div
-                      className="pointer-events-none absolute left-0 right-0 top-1/2 h-px -translate-y-1/2 bg-stone-200 dark:bg-stone-600/90"
-                      aria-hidden
-                    />
-                    {editingMsgId === msg.id ? (
-                      <div className="relative z-[1] flex w-full max-w-lg flex-col items-stretch gap-2 rounded-2xl border border-stone-200 bg-white p-3 shadow-[0_4px_18px_rgba(15,23,42,0.08)] dark:border-stone-600 dark:bg-[#1a2332] dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)]">
-                        <input
-                          className="w-full rounded-xl border border-stone-200 bg-stone-50/80 px-4 py-2 text-center text-sm italic text-stone-700 outline-none focus:border-[#064e3b]/40 dark:border-stone-600 dark:bg-stone-900/40 dark:text-stone-200"
-                          value={editDraft}
-                          onChange={e => setEditDraft(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              useNovelStore.getState().editMsg(currentScene.sceneId, msg.id, editDraft.trim());
-                              setEditingMsgId(null);
-                            } else if (e.key === 'Escape') setEditingMsgId(null);
-                          }}
-                          autoFocus
-                        />
-                        <div className="flex justify-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingMsgId(null)}
-                            className="text-sm text-stone-400 hover:text-stone-600 dark:hover:text-stone-300"
-                          >
-                            取消
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <p
-                        onDoubleClick={() => {
-                          setEditingMsgId(msg.id);
-                          setEditDraft(msg.text);
-                        }}
-                        className="relative z-[1] mx-auto max-w-[min(36rem,calc(100%-1rem))] cursor-text rounded-full border border-stone-200/90 bg-white px-6 py-3 text-center text-[1.125rem] italic leading-[1.85] text-stone-600 shadow-[0_4px_16px_rgba(15,23,42,0.07)] transition-colors hover:bg-stone-50/90 sm:text-[1.1875rem] dark:border-stone-600/70 dark:bg-[#1e293b] dark:text-stone-300 dark:shadow-[0_4px_18px_rgba(0,0,0,0.35)] dark:hover:bg-[#243146]"
-                        title="點擊兩下編輯"
-                      >
-                        {msg.text}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end justify-center gap-1 pr-0.5">
-                    {editingMsgId !== msg.id && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingMsgId(msg.id);
-                          setEditDraft(msg.text);
-                        }}
-                        className="whitespace-nowrap text-[13px] text-stone-400 opacity-80 transition-opacity hover:text-stone-600 group-hover:opacity-100 dark:text-stone-500 dark:hover:text-stone-300"
-                      >
-                        編輯
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => fork(idx)}
-                      className="rounded-md p-1 text-stone-400 opacity-80 transition-all hover:bg-stone-100 hover:text-[#064e3b] group-hover:opacity-100 dark:hover:bg-white/5 dark:hover:text-[var(--ds-primary-fg)]"
-                      title="從這裡建立分支"
-                    >
-                      <GitBranch size={14} />
-                    </button>
-                  </div>
-                </div>
-              );
-            }
+      <MessageList
+        sceneId={currentScene.sceneId}
+        history={currentScene.history}
+        characters={characters}
+        flaggedMsgs={flaggedMsgs}
+        onFork={fork}
+        generating={generating}
+        generatingId={generatingId}
+        endRef={chatEndRef}
+        onKickstart={presentChars.length > 0 && !currentScene.canonLocked && !generating ? () => runAuto(3) : undefined}
+      />
 
-            const color = getColor(msg.speakerId, characters);
-            return (
-              <div key={msg.id} className="group relative w-full min-w-0 max-w-full animate-appear" style={{ '--delay': `${Math.min(idx * 0.03, 0.3)}s` }}>
-                <div className="mb-2.5 flex w-full items-start justify-between gap-3">
-                  <span className={`text-[0.9375rem] font-semibold tracking-wide sm:text-base ${color.text}`}>
-                    {msg.speakerName}
-                  </span>
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    {editingMsgId !== msg.id && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingMsgId(msg.id);
-                          setEditDraft(msg.text);
-                        }}
-                        className="text-[13px] text-stone-400 opacity-0 transition-opacity hover:text-stone-600 group-hover:opacity-100 dark:text-stone-500 dark:hover:text-stone-300"
-                      >
-                        編輯
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => fork(idx)}
-                      className="rounded-md p-0.5 text-stone-400 opacity-0 transition-all hover:bg-stone-100 hover:text-[#064e3b] group-hover:opacity-100 dark:hover:bg-white/5 dark:hover:text-[var(--ds-primary-fg)]"
-                      title="從這裡建立分支場景"
-                    >
-                      <GitBranch size={14} />
-                    </button>
-                  </div>
-                </div>
-                {editingMsgId === msg.id ? (
-                  <div className="flex flex-col gap-2">
-                    <textarea
-                      className="min-h-[10rem] w-full resize-y rounded-2xl border-2 border-stone-200 bg-white px-7 py-6 text-[1.25rem] leading-[1.85] text-stone-800 outline-none transition-colors focus:border-[#064e3b]/45 sm:text-[1.3125rem] dark:border-stone-600 dark:bg-[#1e293b] dark:text-stone-100 dark:focus:border-[var(--ds-primary-fg)]/50"
-                      value={editDraft}
-                      onChange={e => setEditDraft(e.target.value)}
-                      autoFocus
-                    />
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          useNovelStore.getState().editMsg(currentScene.sceneId, msg.id, editDraft.trim());
-                          setEditingMsgId(null);
-                        }}
-                        className="rounded-xl bg-[#064e3b] px-3 py-1.5 text-sm font-semibold text-white transition-all hover:opacity-90 active:scale-[0.98] dark:bg-[var(--ds-primary-fg)] dark:text-black"
-                      >
-                        儲存修改
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingMsgId(null)}
-                        className="rounded-xl px-3 py-1.5 text-sm text-stone-500 transition-colors hover:bg-stone-100 dark:hover:bg-white/5"
-                      >
-                        取消
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    onDoubleClick={() => {
-                      setEditingMsgId(msg.id);
-                      setEditDraft(msg.text);
-                    }}
-                    className="w-full min-w-0 cursor-text break-words rounded-2xl border border-[color-mix(in_srgb,#064e3b_18%,#d4d4d4)] bg-[color-mix(in_srgb,#064e3b_9%,#ffffff)] px-8 py-7 text-[1.3125rem] leading-[1.88] tracking-[0.02em] text-stone-800 shadow-[0_4px_18px_rgba(6,78,59,0.07)] transition-shadow hover:shadow-[0_6px_22px_rgba(6,78,59,0.1)] sm:text-[1.375rem] dark:border-white/10 dark:bg-[#1e293b] dark:text-stone-200 dark:shadow-[0_2px_16px_rgba(0,0,0,0.35)] dark:hover:shadow-[0_4px_22px_rgba(0,0,0,0.45)]"
-                    title="點擊兩下編輯對話"
-                  >
-                    {renderStoryMessageBody(msg.text)}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-
-        {/* Streaming active message indicator */}
-        {streamingMessage && (() => {
-          const color = getColor(streamingMessage.speakerId, characters);
-          return (
-            <div className="group relative w-full min-w-0 max-w-full">
-              <div className="mb-2.5 flex w-full min-w-0 items-start justify-between gap-3">
-                <span className={`text-[0.9375rem] font-semibold tracking-wide sm:text-base ${color.text}`}>
-                  {characters.find(c => c.id === streamingMessage.speakerId)?.name || ''}
-                </span>
-              </div>
-              <div className="w-full min-w-0 break-words rounded-2xl border border-[color-mix(in_srgb,#064e3b_18%,#d4d4d4)] bg-[color-mix(in_srgb,#064e3b_9%,#ffffff)] px-8 py-7 text-[1.3125rem] leading-[1.88] tracking-[0.02em] text-stone-800 shadow-[0_4px_18px_rgba(6,78,59,0.07)] sm:text-[1.375rem] dark:border-white/10 dark:bg-[#1e293b] dark:text-stone-200 dark:shadow-[0_2px_16px_rgba(0,0,0,0.35)]">
-                {renderStoryMessageBody(streamingMessage.text)}
-                <span className="ml-0.5 inline-block h-[1.1em] w-0.5 translate-y-px animate-pulse bg-stone-500 align-middle dark:bg-stone-400" />
-              </div>
-            </div>
-          );
-        })()}
-
-        {/* Generating skeleton indicator */}
-        {generating && !streamingMessage && (
-          <div className="relative w-full min-w-0 max-w-full animate-appear">
-            {generatingId && (
-              <div className="mb-2.5 flex items-center gap-2">
-                <div className={`h-7 w-7 rounded-full ${getColor(generatingId, characters).bg} opacity-60 animate-pulse`} />
-                <span className={`text-[0.9375rem] font-semibold tracking-wide sm:text-base ${getColor(generatingId, characters).text}`}>
-                  {characters.find(c => c.id === generatingId)?.name}
-                </span>
-              </div>
-            )}
-            <div className="space-y-2.5 rounded-2xl border border-[color-mix(in_srgb,#064e3b_18%,#d4d4d4)] bg-[color-mix(in_srgb,#064e3b_5%,#ffffff)] px-6 py-5 shadow-[0_4px_18px_rgba(6,78,59,0.07)] dark:border-white/10 dark:bg-[#1e293b] dark:shadow-[0_2px_16px_rgba(0,0,0,0.35)]">
-              <div className="h-3.5 w-4/5 rounded-full bg-stone-200 dark:bg-stone-700 skeleton-shimmer" />
-              <div className="h-3.5 w-full rounded-full bg-stone-200 dark:bg-stone-700 skeleton-shimmer" style={{ animationDelay: '0.15s' }} />
-              <div className="h-3.5 w-3/5 rounded-full bg-stone-200 dark:bg-stone-700 skeleton-shimmer" style={{ animationDelay: '0.3s' }} />
-            </div>
-          </div>
-        )}
-        <div ref={chatEndRef} />
-      </div>
+      {/* 對話夠長且還沒轉稿：浮出明顯的轉散文 CTA（最終產出不該藏在小字裡） */}
+      {(currentScene.history ?? []).length >= 15 && !(currentScene.proseOutput ?? '').trim() && (
+        <div className="mt-4 flex justify-center">
+          <button
+            type="button"
+            onClick={onOpenProse}
+            className="inline-flex items-center gap-2 rounded-full border border-amber-300/70 bg-amber-50/80 px-6 py-2.5 text-sm font-semibold text-amber-800 shadow-sm transition-all hover:bg-amber-100 hover:shadow dark:border-amber-700/40 dark:bg-amber-950/30 dark:text-amber-400 dark:hover:bg-amber-900/40"
+          >
+            <Feather size={15} /> 這場戲差不多了？一鍵轉成散文
+          </button>
+        </div>
+      )}
 
       {/* ── Prose output panel ─────────────────────────────────── */}
       {(currentScene?.proseOutput ?? '').trim() && (
@@ -1076,8 +682,8 @@ const SceneView = forwardRef(function SceneView(
         </div>
       )}
 
-      <div 
-        className={`pointer-events-none fixed bottom-0 right-0 z-40 flex justify-center px-4 pb-6 pt-1 transition-[left] duration-200 ease-out 
+      <div
+        className={`pointer-events-none fixed bottom-0 right-0 z-40 flex justify-center px-4 pb-6 pt-1 transition-[left] duration-200 ease-out
           ${sidebarCollapsed ? 'left-0' : 'left-[min(18rem,85vw)]'}`}
       >
         <div className="pointer-events-auto flex w-full max-w-4xl flex-col gap-2 rounded-t-[2rem] border border-stone-200/50 bg-stone-100/90 shadow-[0_-20px_40px_rgba(0,0,0,0.06)] dark:border-stone-700/30 dark:bg-stone-800/80 dark:shadow-[0_-20px_40px_rgba(0,0,0,0.5)] px-5 pb-5 pt-5 backdrop-blur-3xl transition-all">
@@ -1104,9 +710,54 @@ const SceneView = forwardRef(function SceneView(
             </div>
           </div>
 
+          {/* 單一視角：誰聽得到（悄悄話 / 內心 OS 用；只影響手動發言與旁白，自動推演維持公開） */}
+          {presentChars.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm text-stone-400 uppercase tracking-wider shrink-0 font-semibold">誰聽得到</span>
+              <button
+                type="button"
+                onClick={() => setAudienceIds([])}
+                className={`px-2.5 py-1 rounded-full text-[13px] border transition-colors ${audienceIds.length === 0 ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400' : 'border-stone-200 dark:border-stone-700 text-stone-500 hover:text-stone-700'}`}
+              >
+                全體
+              </button>
+              {presentChars.map(c => {
+                const on = audienceIds.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => toggleAudience(c.id)}
+                    className={`px-2.5 py-1 rounded-full text-[13px] border transition-colors ${on ? 'border-amber-500/50 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400' : 'border-stone-200 dark:border-stone-700 text-stone-500 hover:text-stone-700'}`}
+                  >
+                    {c.name.split(' ')[0]}
+                  </button>
+                );
+              })}
+              {audienceIds.length > 0 && (
+                <span className="text-[13px] text-amber-600">🔒 只有選中角色（＋發話者）聽得到，其他在場角色不會知道</span>
+              )}
+            </div>
+          )}
+
           {/* Character action buttons */}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-stone-400 uppercase tracking-wider shrink-0 font-semibold">推演</span>
+            {/* 一鍵繼續：自動接棒下一位角色，最高頻操作放最前面 */}
+            {presentChars.length > 0 && (
+              <button
+                onClick={continueNext}
+                disabled={generating || currentScene.canonLocked}
+                title="自動輪到下一位角色接話，不用想該誰說"
+                className={`flex items-center gap-1.5 rounded-full px-5 py-1.5 text-sm font-bold tracking-wide transition-all
+                  ${generating
+                    ? 'cursor-not-allowed border border-[var(--outline-variant)] bg-[var(--surface-container-high)] text-[var(--on-surface-variant)] dark:bg-[#1e293b] dark:text-[var(--ds-text-muted)]'
+                    : 'bg-gradient-to-br from-emerald-700 to-emerald-900 text-white shadow-lg shadow-emerald-900/20 hover:opacity-90 active:scale-95 dark:from-emerald-600 dark:to-emerald-800'}`}
+              >
+                {generating ? <Sparkles size={13} className="animate-spin" /> : <Play size={13} />}
+                繼續
+              </button>
+            )}
             {presentChars.map(char => {
               const isThis = generating && generatingId === char.id;
               const color = getColor(char.id, characters);
@@ -1217,7 +868,7 @@ const SceneView = forwardRef(function SceneView(
                   <Zap size={12} className="text-emerald-500" />
                   自動推演
                 </span>
-                
+
                 <div className="flex items-center gap-2 bg-white/50 dark:bg-stone-800/50 rounded-lg px-2 py-1 border border-stone-200 dark:border-stone-700">
                   <label className="text-sm font-bold text-stone-500 uppercase">輪數</label>
                   <input
@@ -1246,9 +897,19 @@ const SceneView = forwardRef(function SceneView(
                     停止推演
                   </button>
                 )}
+                {!autoRunning && (
+                  <button
+                    onClick={runActAuto}
+                    disabled={generating || endingAct || evolvingRel || currentScene.canonLocked}
+                    title="從目前場景起，連續推演本幕剩餘場景；每場跑完自動壓縮進度並帶入下一場（往「寫完一整幕」邁進）"
+                    className="rounded-lg border border-emerald-500/30 bg-emerald-50 px-4 py-1.5 text-[13px] font-bold uppercase tracking-wider text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-400 dark:hover:bg-emerald-900/40"
+                  >
+                    {actRunning ? '本幕編排中…' : '自動寫本幕'}
+                  </button>
+                )}
               </div>
 
-              <button 
+              <button
                 onClick={() => setIsExpertMode(!isExpertMode)}
                 className={`text-sm font-bold uppercase tracking-widest transition-colors flex items-center gap-1 ${isExpertMode ? 'text-emerald-600' : 'text-stone-400 hover:text-stone-600'}`}
               >
@@ -1318,282 +979,19 @@ const SceneView = forwardRef(function SceneView(
             )}
           </div>
 
-          {isExpertMode && (<>
-          <div className="h-px bg-stone-200/50 dark:bg-stone-800/50" />
-
-          {/* Scene version controls */}
-          <div className="flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-sm font-bold uppercase tracking-widest text-stone-400">
-                <Layers size={12} className="text-emerald-500" />
-                場景版本管理
-              </span>
-              <div className="flex items-center gap-2">
-                {!rawCurrentScene?.workingDraft?.enabled ? (
-                  <button
-                    onClick={enableWorkingDraft}
-                    className="text-sm font-bold uppercase bg-stone-200/50 hover:bg-stone-200 text-stone-600 px-3 py-1 rounded-full transition-colors"
-                  >
-                    切換至草稿模式
-                  </button>
-                ) : (
-                  <span className="flex items-center gap-1.5 text-sm font-bold uppercase text-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-1 rounded-full border border-emerald-500/20">
-                    <Zap size={10} className="animate-pulse" />
-                    草稿編輯中
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {rawCurrentScene?.workingDraft?.enabled && (
-               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={promoteWorkingToCanon}
-                  className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-sm font-bold uppercase tracking-wider transition-all shadow-lg shadow-emerald-500/10"
-                >
-                  <Check size={14} /> 套用至正式稿
-                </button>
-                <button
-                  onClick={resetWorkingFromCanon}
-                  className="flex items-center gap-1.5 bg-white/50 dark:bg-stone-800/50 border border-stone-200 dark:border-stone-700 hover:bg-white dark:hover:bg-stone-800 text-stone-600 dark:text-stone-300 px-4 py-2 rounded-xl text-sm font-bold uppercase tracking-wider transition-all"
-                >
-                  <RotateCcw size={14} /> 重置為正式版
-                </button>
-                <button
-                  onClick={disableWorkingDraft}
-                  className="flex items-center gap-1.5 bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 hover:bg-stone-200 dark:hover:bg-stone-800 text-stone-500 px-4 py-2 rounded-xl text-sm font-bold uppercase tracking-wider transition-all"
-                >
-                  <X size={14} /> 停用工作草稿
-                </button>
-              </div>
-            )}
-          </div>
-
-
-          {autoMetrics.length > 0 && (
-            <div className="space-y-1 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-high)] p-3 text-[13px] dark:bg-[color-mix(in_srgb,var(--surface-container-high)_70%,transparent)]">
-              <div className="text-[var(--on-surface)]">AutoRun 評測儀表板（最近 {autoMetrics.length} 輪）</div>
-              <div className="text-[var(--on-surface-variant)]">
-                平均：推進 {Math.round(autoMetrics.reduce((a, b) => a + b.progression, 0) / autoMetrics.length)}｜
-                對齊 {Math.round(autoMetrics.reduce((a, b) => a + b.goalAlign, 0) / autoMetrics.length)}｜
-                去重複 {Math.round(autoMetrics.reduce((a, b) => a + b.repetition, 0) / autoMetrics.length)}｜
-                角色一致 {Math.round(autoMetrics.reduce((a, b) => a + b.ooc, 0) / autoMetrics.length)}
-              </div>
-              <div className="grid grid-cols-2 gap-1 md:grid-cols-4">
-                {autoMetrics.slice(-8).map((m, i) => (
-                  <div key={i} className="rounded border border-[var(--outline-variant)] bg-[var(--surface-container-lowest)] px-2 py-1 text-[var(--on-surface-variant)] dark:bg-[var(--surface-container-lowest)]">
-                    R{m.round} {m.speaker.split(' ')[0]}｜推進{m.progression} 對齊{m.goalAlign}
-                  </div>
-                ))}
-              </div>
-            </div>
+          {isExpertMode && (
+            <VersionDock
+              scene={currentScene}
+              rawScene={rawCurrentScene}
+              dispatch={dispatch}
+              autoMetrics={autoMetrics}
+            />
           )}
-
-          {/* Scene version controls */}
-          <div className="flex flex-wrap items-center gap-2 gap-y-3 text-[13px]">
-            <span className="text-[var(--on-surface-variant)] shrink-0 font-medium">場景版本：</span>
-            {!rawCurrentScene?.workingDraft?.enabled ? (
-              <button
-                onClick={enableWorkingDraft}
-                className="es-btn-slate"
-                title="啟用草稿（編輯先在工作區進行）"
-              >
-                啟用草稿
-              </button>
-            ) : (
-              <>
-                <span className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-high)] px-2 py-1 text-[13px] text-[var(--on-surface-variant)] dark:bg-[var(--surface-container-high)]">草稿啟用中</span>
-                <button
-                  onClick={promoteWorkingToCanon}
-                  className="btn-primary-editorial rounded-md px-2.5 py-1 text-sm"
-                  title="把草稿升格為正式稿"
-                >
-                  {'套用至正式稿'}
-                </button>
-                <button
-                  onClick={resetWorkingFromCanon}
-                  className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-high)] px-2.5 py-1 text-[var(--on-surface)] transition-colors hover:bg-[var(--surface-container-low)]"
-                  title="把草稿重置回正式稿"
-                >
-                  重置草稿
-                </button>
-                <button
-                  onClick={disableWorkingDraft}
-                  className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-high)] px-2.5 py-1 text-[var(--on-surface)] transition-colors hover:bg-[var(--surface-container-low)]"
-                  title="停用草稿，回到主場景視圖"
-                >
-                  停用草稿
-                </button>
-              </>
-            )}
-            <label className="text-[var(--on-surface-variant)] inline-flex items-center gap-1">
-              <input
-                type="checkbox"
-                checked={!!currentScene.canonLocked}
-                onChange={e => dispatch({ type: 'SET_SCENE_CANON_LOCK', sceneId: currentScene.sceneId, locked: e.target.checked })}
-              />
-              正式稿鎖定
-            </label>
-            <button
-              onClick={saveSceneVersion}
-              className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-high)] px-2.5 py-1 text-[var(--on-surface)] transition-colors hover:bg-[var(--surface-container-low)]"
-              title="保存當前場景為新版本"
-            >
-              <span className="inline-flex items-center gap-1"><Save size={11} /> 保存版本</span>
-            </button>
-            <select
-              value={selectedVersionId}
-              onChange={e => setSelectedVersionId(e.target.value)}
-              className="es-input-ghost min-w-56"
-            >
-              <option value="">選擇版本...</option>
-              {(currentScene.versions ?? []).map(v => (
-                <option key={v.id} value={v.id}>
-                  {v.name} {v.note ? `｜${v.note}` : ''}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={loadSceneVersion}
-              disabled={!selectedVersionId}
-              className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-high)] px-2.5 py-1 text-[var(--on-surface)] transition-colors hover:bg-[var(--surface-container-low)] disabled:opacity-40"
-              title="載入選中版本"
-            >
-              載入版本
-            </button>
-            <button
-              onClick={forkFromVersion}
-              disabled={!selectedVersionId}
-              className="rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-high)] px-2.5 py-1 text-[var(--on-surface)] transition-colors hover:bg-[var(--surface-container-low)] disabled:opacity-40"
-              title="從選中版本開新分支場景"
-            >
-              從版本開分支
-            </button>
-            <button
-              onClick={returnToCanon}
-              disabled={!currentScene.canonVersionId}
-              className="es-btn-tertiary-soft inline-flex items-center gap-1 disabled:opacity-40"
-              title="把當前場景還原到正式稿版本"
-            >
-              <Crown size={11} />
-              回到正式稿
-            </button>
-            <button
-              onClick={forkFromCanon}
-              disabled={!currentScene.canonVersionId}
-              className="es-btn-slate inline-flex items-center gap-1 disabled:opacity-40"
-              title="從正式稿建立工作分支並切換"
-            >
-              <Workflow size={11} />
-              從正式稿開工作分支
-            </button>
-            <button
-              onClick={() => setShowDiff(v => !v)}
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container-high)] px-2.5 py-1 text-[var(--on-surface)] transition-colors hover:bg-[var(--surface-container-low)]"
-              title="比較兩個場景版本差異"
-            >
-              <Columns3 size={11} />
-              版本比較
-            </button>
-            {currentScene.canonVersionId && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-[var(--outline-variant)] bg-[color-mix(in_srgb,var(--primary-to)_10%,var(--surface-container-low))] px-2 py-1 text-[13px] text-[var(--primary-to)] dark:bg-[color-mix(in_srgb,var(--ds-primary)_18%,var(--ds-secondary))] dark:text-[var(--ds-primary-fg)]">
-                <Crown size={11} /> 正式稿已設定
-              </span>
-            )}
-          </div>
-
-          {showDiff && (
-            <div className="space-y-2 rounded-lg border border-[var(--outline-variant)] bg-[var(--surface-container-high)] p-3 dark:bg-[color-mix(in_srgb,var(--surface-container-high)_75%,transparent)]">
-              <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                <span className="text-[var(--on-surface-variant)]">比較</span>
-                <select
-                  value={diffA}
-                  onChange={e => setDiffA(e.target.value)}
-                  className="es-input-ghost min-w-44"
-                >
-                  <option value="">版本 A...</option>
-                  {(currentScene.versions ?? []).map(v => <option key={`a-${v.id}`} value={v.id}>{v.name}</option>)}
-                </select>
-                <span className="text-[var(--on-surface-variant)]">vs</span>
-                <select
-                  value={diffB}
-                  onChange={e => setDiffB(e.target.value)}
-                  className="es-input-ghost min-w-44"
-                >
-                  <option value="">版本 B...</option>
-                  {(currentScene.versions ?? []).map(v => <option key={`b-${v.id}`} value={v.id}>{v.name}</option>)}
-                </select>
-              </div>
-
-              {(() => {
-                const d = computeDiffSummary();
-                if (!d) return <div className="text-[13px] text-[var(--on-surface-variant)]">請先選擇兩個版本。</div>;
-                return (
-                  <div className="grid grid-cols-1 gap-2 text-[13px] md:grid-cols-2">
-                    <div className="rounded border border-[var(--outline-variant)] bg-[var(--surface-container-lowest)] p-2">
-                      <div className="mb-1 font-medium text-[var(--on-surface)]">{d.a.name}</div>
-                      <div className="text-[var(--on-surface-variant)]">對話條數：{d.aCount}</div>
-                      <div className="text-[var(--on-surface-variant)]">最後一句：{d.aLast}</div>
-                    </div>
-                    <div className="rounded border border-[var(--outline-variant)] bg-[var(--surface-container-lowest)] p-2">
-                      <div className="mb-1 font-medium text-[var(--on-surface)]">{d.b.name}</div>
-                      <div className="text-[var(--on-surface-variant)]">對話條數：{d.bCount}</div>
-                      <div className="text-[var(--on-surface-variant)]">最後一句：{d.bLast}</div>
-                    </div>
-                    <div className="rounded border border-[var(--outline-variant)] bg-[var(--surface-container-lowest)] p-2 text-[var(--on-surface-variant)] md:col-span-2">
-                      <div>設定差異：{d.settingChanged ? '有' : '無'} | 目標差異：{d.goalChanged ? '有' : '無'} | 在場角色差異：{d.castChanged ? '有' : '無'}</div>
-                      <div>對話行差異估算：{d.changedLines} 行</div>
-                    </div>
-
-                    <div className="rounded border border-[var(--outline-variant)] bg-[var(--surface-container-lowest)] p-2">
-                      <div className="mb-1 text-[var(--on-surface)]">B 新增行（最多20）</div>
-                      <div className="space-y-1 text-[var(--on-surface-variant)]">
-                        {d.added.length ? d.added.map((line, i) => (
-                          <div key={i} className="truncate">+ {line}</div>
-                        )) : <div>（無）</div>}
-                      </div>
-                    </div>
-                    <div className="rounded border border-[var(--outline-variant)] bg-[var(--surface-container-lowest)] p-2">
-                      <div className="mb-1 text-[var(--on-surface)]">A 被移除行（最多20）</div>
-                      <div className="space-y-1 text-[var(--on-surface-variant)]">
-                        {d.removed.length ? d.removed.map((line, i) => (
-                          <div key={i} className="truncate">- {line}</div>
-                        )) : <div>（無）</div>}
-                      </div>
-                    </div>
-
-                    <div className="rounded border border-[var(--outline-variant)] bg-[var(--surface-container-lowest)] p-2 md:col-span-2">
-                      <div className="mb-1 text-[var(--on-surface)]">角色發言比例差異（B - A）</div>
-                      <div className="grid grid-cols-1 gap-1 text-[var(--on-surface-variant)] md:grid-cols-3">
-                        {d.ratioDiff.map((r, i) => (
-                          <div key={i}>
-                            {r.name}：{r.a} → {r.b}（{r.delta >= 0 ? '+' : ''}{r.delta}）
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="md:col-span-2">
-                      <button
-                        onClick={setCanonFromDiff}
-                        className="btn-primary-editorial inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-[13px]"
-                        title="將版本 B 標記為正式稿主線"
-                      >
-                        <Crown size={11} /> 將版本 B 設為正式稿主線
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          )}
-
-          </>)}
 
           </div>
           )}
 
-          {/* Secondary actions */}
+          {/* Secondary actions：日常只留「完成本場」，低頻維護動作收進「維護」下拉 */}
           <div className="flex items-center justify-between">
             <button
               onClick={() => {
@@ -1608,7 +1006,39 @@ const SceneView = forwardRef(function SceneView(
               <RefreshCw size={11} /> 清空畫布
             </button>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2">
+              {/* 一鍵收尾：壓縮小抄→關係→反思→帶入下一場，取代一串手動步驟 */}
+              <button
+                onClick={finishScene}
+                disabled={finishingScene || generating || !(currentScene.history ?? []).length}
+                title="自動：壓縮進度小抄 → 更新角色關係與狀態 → 帶入下一場並跳轉"
+                className="flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-50 px-4 py-1.5 text-[13px] font-bold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-400 dark:hover:bg-emerald-900/40"
+              >
+                {finishingScene ? <Sparkles size={12} className="animate-spin" /> : <Check size={12} />}
+                {finishingScene ? '收尾中…' : '完成本場'}
+              </button>
+              <button
+                onClick={() => setMaintOpen(v => !v)}
+                className={`flex items-center gap-1 rounded-full border px-3 py-1.5 text-[13px] transition-colors ${maintOpen ? 'border-stone-300 bg-stone-100 text-stone-700 dark:border-stone-600 dark:bg-stone-800 dark:text-stone-200' : 'border-stone-200 text-stone-400 hover:text-stone-600 dark:border-stone-700 dark:hover:text-stone-300'}`}
+                title="低頻手動操作：狀態反思、記憶壓縮、一致性檢查等"
+              >
+                維護 {maintOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+            </div>
+          </div>
+
+          {maintOpen && (
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200/60 bg-stone-50/40 p-3 dark:border-stone-800/60 dark:bg-stone-900/30">
+              {/* 省心模式（預設關）：自動反思 worker ＋ 自動推演前自動存版本快照，較耗訂閱 */}
+              <button
+                type="button"
+                onClick={() => { const v = !autoReflectUI; setAutoReflect(v); setAutoReflectUI(v); }}
+                title="開啟後全自動維護連續性：角色每累積若干句對話自動反思更新狀態；自動推演前自動存版本快照，跑壞了隨時可還原（較耗 Claude 訂閱）"
+                className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[13px] transition-colors ${autoReflectUI ? 'border-sky-500/40 bg-sky-50 text-sky-600 dark:bg-sky-950/30 dark:text-sky-400' : 'border-stone-200 text-stone-400 hover:text-stone-600 dark:border-stone-700'}`}
+              >
+                <Brain size={11} /> 省心模式：{autoReflectUI ? '開' : '關'}
+              </button>
+
               {/* Reflect state buttons per character */}
               {presentChars.map(char => (
                 <button
@@ -1671,6 +1101,26 @@ const SceneView = forwardRef(function SceneView(
                 {currentScene.handoffSummary ? '更新進度小抄' : '壓縮本章進度'}
               </button>
 
+              {/* 跨場景交接：把上一場進度帶進本場前情提要 */}
+              <button
+                onClick={bridgeFromPrev}
+                className="flex items-center gap-1 text-[13px] text-[var(--on-surface-variant)] transition-colors hover:text-[var(--primary-to)] dark:hover:text-[var(--ds-primary-fg)]"
+                title="把上一場的進度帶進本場「前情提要」，換場不失憶"
+              >
+                <Link2 size={11} /> 帶入前場進度
+              </button>
+
+              {/* 輕量一致性檢查（命中標紅，不自動改）*/}
+              <button
+                onClick={consistencyCheckLast}
+                disabled={checkingConsistency || !(currentScene.history ?? []).length}
+                className="flex items-center gap-1 text-[13px] text-[var(--on-surface-variant)] transition-colors hover:text-amber-600 disabled:opacity-40"
+                title="檢查最新一句是否與人設／已知事實／本章進度矛盾或穿幫（單一視角穿幫）；命中會標紅，不會自動改"
+              >
+                {checkingConsistency ? <Sparkles size={11} className="animate-spin text-amber-600" /> : <Flag size={11} />}
+                一致性檢查
+              </button>
+
               {/* Relationship evolution (expert only) */}
               {isExpertMode && (
               <button
@@ -1697,7 +1147,7 @@ const SceneView = forwardRef(function SceneView(
               </button>
               )}
             </div>
-          </div>
+          )}
 
         </div>
         </div>
@@ -1726,19 +1176,23 @@ const SceneView = forwardRef(function SceneView(
             <div className="text-sm uppercase tracking-wider text-[#064e3b] dark:text-[var(--ds-primary-fg)] mb-2 pr-10">
               {imgModal.kind === 'character' ? '角色' : imgModal.kind === 'scene' ? '場景' : '互動'} · Imagen
             </div>
-            <img src={imgModal.dataUrl} alt="" className="w-full rounded-xl border border-stone-200/80 dark:border-[var(--ds-border)]" />
-            <p className="text-[13px] text-stone-500 dark:text-stone-400 mt-3 leading-relaxed font-mono break-words">
-              {imgModal.promptEn}
-            </p>
+            {imgModal.dataUrl
+              ? <img src={imgModal.dataUrl} alt="" className="w-full rounded-xl border border-stone-200/80 dark:border-[var(--ds-border)]" />
+              : <ImageThumb id={imgModal.imageId} alt="" className="w-full rounded-xl border border-stone-200/80 dark:border-[var(--ds-border)]" />}
+            {imgModal.promptEn && (
+              <p className="text-[13px] text-stone-500 dark:text-stone-400 mt-3 leading-relaxed font-mono break-words">
+                {imgModal.promptEn}
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
-              <a
-                href={imgModal.dataUrl}
-                download={`novel-${imgModal.kind}-${Date.now()}.png`}
+              <button
+                type="button"
+                onClick={() => downloadImage(imgModal)}
                 className="btn-primary-editorial inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium"
               >
                 <Download size={14} />
                 下載 PNG
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1760,216 +1214,3 @@ const SceneView = forwardRef(function SceneView(
 });
 
 export default SceneView;
-
-// ── Scene Config Panel ────────────────────────────────────────────────
-function SceneConfig({ scene, characters, dispatch, open, onToggle, act, variant = 'default' }) {
-  const toggleChar = charId => {
-    const curr = scene.presentCharacterIds ?? [];
-    const next = curr.includes(charId)
-      ? curr.filter(id => id !== charId)
-      : [...curr, charId];
-    dispatch({ type: 'UPDATE_SCENE', sceneId: scene.sceneId, changes: { presentCharacterIds: next } });
-  };
-
-  const upd = (field, value) =>
-    dispatch({ type: 'UPDATE_SCENE', sceneId: scene.sceneId, changes: { [field]: value } });
-
-  const presentDots = (
-    <div className="ml-1 flex gap-1">
-      {characters
-        .filter(c => (scene.presentCharacterIds ?? []).includes(c.id))
-        .map(c => (
-          <div
-            key={c.id}
-            title={c.name}
-            className={`h-2 w-2 rounded-full ${PALETTE[characters.findIndex(x => x.id === c.id) % PALETTE.length].dot}`}
-          />
-        ))}
-    </div>
-  );
-
-  return (
-    <div
-      className={
-        variant === 'lumina'
-          ? 'mb-8 border-b border-[var(--outline-variant)] pb-8'
-          : 'scene-config-bar'
-      }
-    >
-      {variant === 'lumina' ? (
-        <header className="px-0">
-          <div className="font-label text-sm uppercase tracking-[0.3em] text-emerald-600 dark:text-emerald-500 mb-4">
-            {act?.title || 'Chapter'}
-          </div>
-          <h2 className="font-headline mt-2 text-4xl sm:text-5xl font-light leading-tight tracking-tight text-stone-900 dark:text-stone-100">
-            {scene.title}
-          </h2>
-          <div className="mt-6 flex flex-wrap gap-3">
-            {scene.plotGoal ? (
-              <span className="rounded-full border border-[var(--outline-variant)] bg-[var(--surface-container-high)] px-3 py-1.5 text-sm font-medium normal-case leading-snug tracking-normal text-[var(--on-surface)] dark:bg-[color-mix(in_srgb,var(--ds-primary)_14%,var(--ds-secondary))] dark:text-[var(--ds-text)]">
-                {(() => { const t = stripHtml(scene.plotGoal); return t.length > 48 ? `${t.slice(0, 48)}…` : t; })()}
-              </span>
-            ) : null}
-            <span className="rounded-full border border-[var(--outline-variant)] bg-[var(--surface-container-low)] px-3 py-1.5 text-sm font-medium uppercase tracking-wider text-[var(--on-surface-variant)] dark:bg-[color-mix(in_srgb,var(--tertiary)_22%,var(--ds-secondary))] dark:text-[#f9fafb]/90">
-              場景
-            </span>
-          </div>
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              {presentDots}
-              {!open && (scene.presentCharacterIds ?? []).length > 0 && (
-                <span className="text-sm text-stone-400 dark:text-stone-500">
-                  {(scene.presentCharacterIds ?? []).length} 位角色
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={onToggle}
-              className="flex shrink-0 items-center gap-0.5 text-[13px] text-[var(--on-surface-variant)] transition-colors hover:text-[var(--primary-to)] dark:hover:text-[var(--ds-primary-fg)]"
-            >
-              <Settings2 size={13} />
-              {open ? '收合設定' : '場景設定'}
-              {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-            </button>
-          </div>
-        </header>
-      ) : (
-        <>
-          <div className="flex items-center gap-3 px-4 py-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              {act && (
-                <span className="hidden shrink-0 text-[13px] text-stone-500 dark:text-stone-400 sm:inline">
-                  {act.title} ›
-                </span>
-              )}
-              <span className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">{scene.title}</span>
-              {scene.plotGoal && (
-                <span className="hidden max-w-[40%] items-center gap-1 truncate text-[13px] text-[#064e3b] dark:text-[var(--ds-primary-fg)] lg:flex">
-                  <span>🎯</span>
-                  <span className="truncate">{stripHtml(scene.plotGoal)}</span>
-                </span>
-              )}
-              {presentDots}
-            </div>
-            <button
-              type="button"
-              onClick={onToggle}
-              className="flex shrink-0 items-center gap-0.5 text-[13px] text-stone-500 transition-colors hover:text-stone-800 dark:text-[var(--ds-text-muted)] dark:hover:text-[var(--ds-text)]"
-            >
-              <Settings2 size={13} />
-              {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-            </button>
-          </div>
-        </>
-      )}
-
-      {/* Expanded config */}
-      {open && (
-        <div className="grid grid-cols-1 gap-6 border-t border-stone-200/60 dark:border-stone-800/60 px-0 pb-6 pt-6 sm:grid-cols-2 animate-in fade-in slide-in-from-top-4 duration-500">
-          
-          {/* Title column */}
-          <div className="flex flex-col min-h-[150px] h-auto group">
-            <div className="flex items-center gap-2 mb-2 px-1">
-              <span className="w-1 h-3 bg-stone-300 dark:bg-stone-700 rounded-full transition-colors group-focus-within:bg-emerald-500" />
-              <label className="text-sm text-stone-500 font-bold uppercase tracking-widest leading-none">場景標題</label>
-            </div>
-            <div className="flex-1 bg-white/40 dark:bg-stone-900/40 border border-stone-200 dark:border-stone-800 rounded-2xl shadow-sm focus-within:ring-2 focus-within:ring-emerald-500/20 focus-within:border-emerald-500/40 transition-all overflow-hidden flex items-center px-6">
-              <input
-                value={scene.title}
-                onChange={e => upd('title', e.target.value)}
-                placeholder="輸入場景標題..."
-                className="w-full bg-transparent border-none focus:ring-0 text-3xl font-headline italic text-stone-900 dark:text-stone-100 p-0"
-              />
-            </div>
-          </div>
-
-          {/* Goal column */}
-          <div className="flex flex-col min-h-[150px] h-auto group">
-            <div className="flex items-center gap-2 mb-2 px-1">
-              <span className="w-1 h-3 bg-emerald-300/50 dark:bg-emerald-700/50 rounded-full transition-colors group-focus-within:bg-emerald-500" />
-              <label className="text-sm text-emerald-700 dark:text-emerald-500 font-bold uppercase tracking-widest leading-none">
-                🎯 場景目標 (導演系統)
-              </label>
-            </div>
-            <div className="min-h-[12rem] w-full bg-white/40 dark:bg-stone-900/40 border border-stone-200 dark:border-stone-800 rounded-2xl shadow-sm focus-within:ring-2 focus-within:ring-emerald-500/20 focus-within:border-emerald-500/40 transition-all p-5">
-              <RichTextEditor
-                value={scene.plotGoal}
-                onChange={v => upd('plotGoal', v)}
-                placeholder="AI 會自然引導角色達成此目標..."
-                minHeight="140px"
-              />
-            </div>
-          </div>
-
-          <div className="sm:col-span-2 mt-2">
-            <div className="flex items-center gap-2 mb-2 px-1">
-              <span className="w-1 h-3 bg-stone-300 dark:bg-stone-700 rounded-full" />
-              <label className="text-sm text-stone-500 font-bold uppercase tracking-widest leading-none">場景描述 / 環境背景</label>
-            </div>
-            <div className="min-h-[12rem] w-full bg-white/40 dark:bg-stone-900/40 border border-stone-200 dark:border-stone-800 rounded-2xl shadow-sm focus-within:ring-2 focus-within:ring-emerald-500/20 focus-within:border-emerald-500/40 transition-all p-5">
-              <RichTextEditor
-                value={scene.setting}
-                onChange={v => upd('setting', v)}
-                placeholder="時間、地點、氣氛、環境細節…"
-                minHeight="160px"
-              />
-            </div>
-          </div>
-          <div className="sm:col-span-2">
-            <div className="flex items-center justify-between mb-2 px-1">
-              <label className="text-sm text-stone-500 block uppercase tracking-wider font-bold">
-                這場戲的世界觀檢索方式
-              </label>
-              <div className="flex bg-stone-100 dark:bg-stone-800 rounded-lg p-0.5 border border-stone-200 dark:border-stone-700">
-                <button 
-                  onClick={() => useNovelStore.getState().setLoreMode('auto')}
-                  className={`px-3 py-1 text-sm font-bold rounded-md transition-all ${useNovelStore.getState().loreMode === 'auto' ? 'bg-white dark:bg-stone-700 text-emerald-600 shadow-sm' : 'text-stone-400'}`}
-                >
-                  自動 (全量載入)
-                </button>
-                <button 
-                  onClick={() => useNovelStore.getState().setLoreMode('rag')}
-                  className={`px-3 py-1 text-sm font-bold rounded-md transition-all ${useNovelStore.getState().loreMode === 'rag' ? 'bg-white dark:bg-stone-700 text-emerald-600 shadow-sm' : 'text-stone-400'}`}
-                >
-                  進階 (RAG 向量)
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="text-sm text-stone-500 block mb-1.5 uppercase tracking-wider">
-              在場角色（擁有局部記憶）
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {characters.map((c, i) => {
-                const active = (scene.presentCharacterIds ?? []).includes(c.id);
-                const color = PALETTE[i % PALETTE.length];
-                return (
-                  <button
-                    key={c.id}
-                    onClick={() => toggleChar(c.id)}
-                    title={active ? `移除 ${c.name}` : `加入 ${c.name}`}
-                    className={`
-                      flex items-center gap-1.5 px-2.5 py-1 rounded-full text-sm border transition-all
-                      ${active
-                        ? `border-[var(--outline-variant)] bg-[color-mix(in_srgb,var(--primary-to)_10%,var(--surface-container-low))] text-[var(--on-surface)] dark:bg-[color-mix(in_srgb,#064e3b_20%,#1e293b)] dark:text-[var(--ds-text)]`
-                        : 'border-[var(--outline-variant)] bg-transparent text-[var(--on-surface-variant)] hover:border-[color-mix(in_srgb,var(--primary-to)_28%,transparent)] dark:text-[var(--ds-text-muted)]'}
-                    `}
-                  >
-                    <div className={`w-2 h-2 rounded-full ${active ? color.dot : 'bg-stone-300'}`} />
-                    {c.name.split(' ')[0]}
-                  </button>
-                );
-              })}
-              {characters.length === 0 && (
-                <span className="text-[13px] text-stone-600">（請先新增角色）</span>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}

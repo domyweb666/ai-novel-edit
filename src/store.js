@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import * as idb from 'idb-keyval';
+import { AUTOSAVE_DEBOUNCE_MS } from './constants';
 
 export const genId = () =>
   `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -17,6 +18,11 @@ export const mkChar = (o = {}) => ({
   secretFacts: [],
   falseBeliefs: [],
   personalMemory: [],
+  encounteredEvents: [], // [{ ts, sceneId, sceneTitle, text }] 遭遇事件日誌（追加，不覆蓋）
+  personalityDrift: [],  // [{ ts, note }] 性格細微漂移（corePersonality 永不動）
+  images: [],            // [{ id, kind, promptEn, createdAt }] 圖片引用（blob 存 imageStore）
+  portraitId: null,      // 角色主圖的 image id
+  reflectMarks: {},      // { [sceneId]: 上次自動反思時的可見對話數 }
   ...o,
 });
 
@@ -30,6 +36,11 @@ export const mkScene = (actId, o = {}) => ({
   history: [],
   proseOutput: '',
   handoffSummary: '',
+  handoffCoveredCount: 0, // 上次壓縮進度小抄時，涵蓋到第幾條（供自動壓縮判斷增量）
+  incomingContext: '',    // 跨場景交接：從前一場帶入的前情提要
+  images: [],             // [{ id, kind, promptEn, createdAt }] 場景配圖引用
+  coverImageId: null,     // 場景封面圖 id
+  proseBackups: [],       // [{ ts, style, prose }] 轉稿前的自動快照（重生前備份）
   versions: [],
   currentVersionId: null,
   canonVersionId: null,
@@ -139,8 +150,13 @@ const INITIAL = {
   loreMode: 'rag', // 'rag' (Vector, 省 token) or 'auto' (Full，全量注入)
 };
 
-function normalizeSceneShape(s) {
+export function normalizeSceneShape(s) {
   const merged = {
+    handoffCoveredCount: 0,
+    incomingContext: '',
+    images: [],
+    coverImageId: null,
+    proseBackups: [],
     versions: [],
     currentVersionId: null,
     canonVersionId: null,
@@ -163,6 +179,10 @@ function normalizeSceneShape(s) {
   return {
     ...merged,
     handoffSummary: typeof merged.handoffSummary === 'string' ? merged.handoffSummary : '',
+    handoffCoveredCount: Number.isFinite(merged.handoffCoveredCount) ? merged.handoffCoveredCount : 0,
+    incomingContext: typeof merged.incomingContext === 'string' ? merged.incomingContext : '',
+    images: Array.isArray(merged.images) ? merged.images : [],
+    proseBackups: Array.isArray(merged.proseBackups) ? merged.proseBackups : [],
     presentCharacterIds: Array.isArray(merged.presentCharacterIds) ? merged.presentCharacterIds : [],
     history: Array.isArray(merged.history) ? merged.history : [],
     workingDraft: {
@@ -179,14 +199,23 @@ function normalizeSceneShape(s) {
   };
 }
 
-function normalizeProject(data) {
+export function normalizeProject(data) {
   return {
     ...data,
     chapters: data.chapters ?? [],
+    lorebook: data.lorebook ?? [],
+    relationships: data.relationships ?? {},
+    personas: data.personas ?? [],
     characters: (data.characters ?? []).map(c => ({
       knownFacts: [],
       secretFacts: [],
       falseBeliefs: [],
+      personalMemory: [],
+      encounteredEvents: [],
+      personalityDrift: [],
+      images: [],
+      portraitId: null,
+      reflectMarks: {},
       ...c,
     })),
     acts: (data.acts ?? []).map(a => ({
@@ -208,18 +237,40 @@ const getRuntimeScene = (s) => {
   };
 };
 
+// 寫入 debounce：串流生成／連續打字時，zustand 每次 set 都會觸發一次持久化。
+// 把短時間內的多次寫入合併成一次 idb.set，減少 IndexedDB churn 與生成後卡頓。
+const _pendingWrites = new Map(); // name -> parsed value
+let _flushTimer = null;
+function _flushWrites() {
+  _flushTimer = null;
+  for (const [name, val] of _pendingWrites) {
+    idb.set(name, val).catch(err => console.warn('[autosave] idb.set failed', err));
+  }
+  _pendingWrites.clear();
+}
+
 const idbStorage = {
   getItem: async (name) => {
     const value = await idb.get(name);
     return value ? JSON.stringify(value) : null;
   },
-  setItem: async (name, value) => {
-    await idb.set(name, JSON.parse(value));
+  setItem: (name, value) => {
+    _pendingWrites.set(name, JSON.parse(value));
+    if (_flushTimer) clearTimeout(_flushTimer);
+    _flushTimer = setTimeout(_flushWrites, AUTOSAVE_DEBOUNCE_MS);
   },
   removeItem: async (name) => {
+    _pendingWrites.delete(name);
     await idb.del(name);
   },
 };
+
+// 關頁前盡力 flush，避免最後一批（debounce 視窗內的）變更遺失
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', () => {
+    if (_flushTimer) { clearTimeout(_flushTimer); _flushWrites(); }
+  });
+}
 
 export const useNovelStore = create(
   persist(
@@ -256,7 +307,11 @@ export const useNovelStore = create(
 
       // Scenes
       addScene: (actId) => set((state) => {
-        const scene = mkScene(actId);
+        // 跨場景交接：新場景自動帶入該幕上一場的進度小抄當「前情提要」，往「寫完一本書」邁進
+        const targetAct = state.acts.find(a => a.actId === actId);
+        const prev = targetAct?.scenes?.[targetAct.scenes.length - 1];
+        const incoming = prev?.handoffSummary?.trim() || '';
+        const scene = mkScene(actId, incoming ? { incomingContext: incoming } : {});
         return {
           acts: state.acts.map(a => a.actId === actId ? { ...a, scenes: [...a.scenes, scene] } : a),
           currentActId: actId,
@@ -264,12 +319,56 @@ export const useNovelStore = create(
         };
       }),
       // 章節進度小抄：壓縮本章稍早內容，存在場景 root（連續性 meta，不分草稿/正式稿）
-      setSceneHandoff: (sceneId, summary) => set((state) => ({
+      // coveredCount 若有帶入，記錄「壓到第幾條」，供自動壓縮 worker 判斷增量。
+      setSceneHandoff: (sceneId, summary, coveredCount) => set((state) => ({
         acts: state.acts.map(a => ({
           ...a,
           scenes: a.scenes.map(s =>
-            s.sceneId === sceneId ? { ...s, handoffSummary: summary } : s,
+            s.sceneId === sceneId
+              ? { ...s, handoffSummary: summary, ...(coveredCount != null ? { handoffCoveredCount: coveredCount } : {}) }
+              : s,
           ),
+        })),
+      })),
+      // 跨場景交接：把前一場的收尾寫進這一場的前情提要
+      setSceneIncoming: (sceneId, text) => set((state) => ({
+        acts: state.acts.map(a => ({
+          ...a,
+          scenes: a.scenes.map(s => s.sceneId === sceneId ? { ...s, incomingContext: text } : s),
+        })),
+      })),
+      // 場景配圖（blob 存在 imageStore，這裡只存引用）
+      addSceneImage: (sceneId, img) => set((state) => ({
+        acts: state.acts.map(a => ({
+          ...a,
+          scenes: a.scenes.map(s => s.sceneId === sceneId
+            ? { ...s, images: [...(s.images ?? []), img], coverImageId: s.coverImageId ?? img.id }
+            : s),
+        })),
+      })),
+      deleteSceneImage: (sceneId, imageId) => set((state) => ({
+        acts: state.acts.map(a => ({
+          ...a,
+          scenes: a.scenes.map(s => {
+            if (s.sceneId !== sceneId) return s;
+            const images = (s.images ?? []).filter(im => im.id !== imageId);
+            return { ...s, images, coverImageId: s.coverImageId === imageId ? (images[0]?.id ?? null) : s.coverImageId };
+          }),
+        })),
+      })),
+      setSceneCover: (sceneId, imageId) => set((state) => ({
+        acts: state.acts.map(a => ({
+          ...a,
+          scenes: a.scenes.map(s => s.sceneId === sceneId ? { ...s, coverImageId: imageId } : s),
+        })),
+      })),
+      // 轉稿前備份既有散文（重生前快照，環形保留最近 5 份）
+      addProseBackup: (sceneId, backup) => set((state) => ({
+        acts: state.acts.map(a => ({
+          ...a,
+          scenes: a.scenes.map(s => s.sceneId === sceneId
+            ? { ...s, proseBackups: [backup, ...(s.proseBackups ?? [])].slice(0, 5) }
+            : s),
         })),
       })),
       updateScene: (sceneId, changes) => set((state) => ({
@@ -485,6 +584,40 @@ export const useNovelStore = create(
       // Characters
       addChar: () => set((state) => ({ characters: [...state.characters, mkChar()] })),
       updateChar: (id, changes) => set((state) => ({ characters: state.characters.map(c => c.id === id ? { ...c, ...changes } : c) })),
+      // 追加遭遇事件（不覆蓋既有，維持角色卡「經歷日誌」）
+      appendCharEvent: (id, event) => set((state) => ({
+        characters: state.characters.map(c => c.id === id
+          ? { ...c, encounteredEvents: [...(c.encounteredEvents ?? []), event] }
+          : c),
+      })),
+      // 追加性格細微漂移（corePersonality 永不動）
+      appendCharDrift: (id, drift) => set((state) => ({
+        characters: state.characters.map(c => c.id === id
+          ? { ...c, personalityDrift: [...(c.personalityDrift ?? []), drift] }
+          : c),
+      })),
+      // 角色配圖（blob 存 imageStore）
+      addCharImage: (id, img) => set((state) => ({
+        characters: state.characters.map(c => c.id === id
+          ? { ...c, images: [...(c.images ?? []), img], portraitId: c.portraitId ?? img.id }
+          : c),
+      })),
+      deleteCharImage: (id, imageId) => set((state) => ({
+        characters: state.characters.map(c => {
+          if (c.id !== id) return c;
+          const images = (c.images ?? []).filter(im => im.id !== imageId);
+          return { ...c, images, portraitId: c.portraitId === imageId ? (images[0]?.id ?? null) : c.portraitId };
+        }),
+      })),
+      setCharPortrait: (id, imageId) => set((state) => ({
+        characters: state.characters.map(c => c.id === id ? { ...c, portraitId: imageId } : c),
+      })),
+      // 自動反思進度標記：記錄某場景上次反思時的可見對話數
+      setCharReflectMark: (id, sceneId, count) => set((state) => ({
+        characters: state.characters.map(c => c.id === id
+          ? { ...c, reflectMarks: { ...(c.reflectMarks ?? {}), [sceneId]: count } }
+          : c),
+      })),
       deleteChar: (id) => set((state) => ({
         characters: state.characters.filter(c => c.id !== id),
         acts: state.acts.map(a => ({ ...a, scenes: a.scenes.map(s => ({ ...s, presentCharacterIds: s.presentCharacterIds.filter(pid => pid !== id) })) })),
@@ -498,8 +631,12 @@ export const useNovelStore = create(
         let chars = state.characters;
         if (sceneData) {
           const entry = { speakerName: message.speakerName, text: message.text, isNarrator: !!message.isNarrator };
+          const aud = Array.isArray(message.audience) ? message.audience : null;
           chars = state.characters.map(char => {
             if (!sceneData.presentCharacterIds.includes(char.id)) return char;
+            // 單一視角：若這則有指定聽眾，非聽眾且非發話者的角色「聽不到」→ 不寫入其長期記憶，
+            // 否則旁白的私密事件會跨場景永久外洩給所有在場角色。
+            if (aud && message.speakerId !== char.id && !aud.includes(char.id)) return char;
             const existing = char.personalMemory.find(m => m.sceneId === sceneId);
             if (existing) {
               return { ...char, personalMemory: char.personalMemory.map(m => m.sceneId === sceneId ? { ...m, entries: [...m.entries, entry] } : m) };
@@ -651,6 +788,12 @@ export const useNovelStore = create(
         const rest = { ...state };
         delete rest.streamingMessage;
         return rest;
+      },
+      // 舊存檔載入時集中補齊新欄位預設值（encounteredEvents / images / incomingContext 等），
+      // 讓其餘程式碼可以假設欄位一定存在，不必散落 `?? []` 防禦。
+      merge: (persisted, current) => {
+        if (!persisted || typeof persisted !== 'object') return current;
+        return { ...current, ...normalizeProject(persisted) };
       },
     }
   )

@@ -47,13 +47,15 @@ export async function retrieveRelevantLore(apiKey, contextText, lorebookEntries,
       // 為節省成本，我們利用 (entry.content.length) 或者透過 store 統一維護
       if (!vec || vec.length === 0) {
         // 忽略沒有內容的條目
-        const textToEmbed = `${entry.title} ${entry.content}`.trim();
+        // 註：lorebook 實際欄位是 keyword / description（見 store.js addLorebook），
+        // 舊版誤用 title / content 導致對 "undefined undefined" 算相似度、RAG 整個失效。
+        const textToEmbed = `${entry.keyword || ''} ${entry.description || ''}`.trim();
         if (!textToEmbed) continue;
-        
+
         try {
           // 為避免 429 (Too Many Requests)，每個生成的 Embedding 請求之間加入 250ms 的短暫延遲
           await new Promise(r => setTimeout(r, 250));
-          console.log(`[RAG] Generating embedding for lorebook entry: ${entry.title}`);
+          console.log(`[RAG] Generating embedding for lorebook entry: ${entry.keyword}`);
           vec = await getEmbedding(apiKey, textToEmbed);
           
           // 若有提供回調，保存此 Embedding 到資料庫，避免下次重新呼叫

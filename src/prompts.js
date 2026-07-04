@@ -6,7 +6,25 @@
 //   3. 兩者分離，讓 Gemini 的 systemInstruction 功能充分發揮
 // ─────────────────────────────────────────────────────────────────────────────
 
+import {
+  HISTORY_WINDOW, MEMORY_RECENT_SCENES, MEMORY_ENTRIES,
+  EVENTS_INJECT, DRIFT_INJECT,
+} from './constants';
+
 // ── 工具函數 ──────────────────────────────────────────────────────────────────
+
+/**
+ * 單一視角過濾：一則訊息只有在「沒指定聽眾」、「這個角色是聽眾之一」或「這句是他自己說的」
+ * 時，才算他「聽得到」。這是整個產品「角色只知道自己看到的」在**當前場景**能成立的關鍵。
+ * message.audience 為 undefined/null = 全體都聽得到（預設）。
+ */
+export function visibleHistory(history, charId) {
+  return (history || []).filter(m =>
+    !m.audience
+    || m.speakerId === charId
+    || (Array.isArray(m.audience) && m.audience.includes(charId)),
+  );
+}
 
 /** 從文字中匹配 Lorebook 關鍵詞並注入描述 (若已走 RAG 則跳過關鍵詞匹配) */
 export function lorebookInjection(lorebook, searchText, mode = 'auto') {
@@ -66,8 +84,8 @@ export function pastMemories(character, currentSceneId) {
   const mems = character.personalMemory.filter(m => m.sceneId !== currentSceneId);
   if (!mems.length) return '';
 
-  // 只取最近 4 個場景（從 6 縮減），控制 token 消耗
-  const recent = mems.slice(-4);
+  // 只取最近 N 個場景，控制 token 消耗
+  const recent = mems.slice(-MEMORY_RECENT_SCENES);
 
   let txt = '\n【你的個人記憶 — 重要：這是你的主觀記憶，不是全知敘事】\n';
   txt += '（你只知道你親眼看到、親耳聽到的事情。不在場時發生的任何事，你都不知道。）\n';
@@ -79,8 +97,8 @@ export function pastMemories(character, currentSceneId) {
       // 已有 AI 壓縮摘要，直接使用（不再附加原始對話，省 ~100 tokens/場景）
       txt += `  [你的記憶摘要] ${m.summary}\n`;
     } else {
-      // 無摘要：展示最近 6 條，並截斷過長文字
-      m.entries.slice(-6).forEach(e => {
+      // 無摘要：展示最近數條，並截斷過長文字
+      m.entries.slice(-MEMORY_ENTRIES).forEach(e => {
         const prefix = e.isNarrator ? '  [事件] ' : `  ${e.speakerName}：`;
         txt += `${prefix}${e.text.slice(0, 120)}${e.text.length > 120 ? '…' : ''}\n`;
       });
@@ -118,6 +136,17 @@ export function buildStableSystemPrompt({ char, characters, relationships, loreb
     ? `\n\n【你知道但通常不會主動說出的秘密】\n${(char.secretFacts ?? []).map(x => `  ・${x}`).join('\n')}`
     : '';
 
+  // 遭遇事件 / 性格漂移：隨劇情累積，注入時只取最近數條（設上限，避免長篇線性膨脹）
+  const evText = (arr) => (typeof arr === 'string' ? arr : arr?.text || arr?.note || '');
+  const events = (char.encounteredEvents ?? []).filter(Boolean);
+  const eventsBlock = events.length
+    ? `\n\n【你最近親身經歷的事（依序，最新在最後）】\n${events.slice(-EVENTS_INJECT).map(e => `  ・${evText(e)}`).filter(l => l.trim() !== '  ・').join('\n')}`
+    : '';
+  const drift = (char.personalityDrift ?? []).filter(Boolean);
+  const driftBlock = drift.length
+    ? `\n\n【你性格上的細微變化（核心不變，但這些經歷讓你悄悄有點不一樣）】\n${drift.slice(-DRIFT_INJECT).map(d => `  ・${evText(d)}`).filter(l => l.trim() !== '  ・').join('\n')}`
+    : '';
+
   return `═══ 角色扮演指令 ═══
 你現在【就是】${char.name}。這不是表演，這是你的真實存在。你不知道自己是 AI，你只知道自己是一個活在這個故事世界裡的人。
 
@@ -133,7 +162,7 @@ ${char.currentState || '正常狀態，無特殊情緒'}
 
 ▌你說話的方式
 ${char.speakingStyle}
-${rel}${othersLine}${knownBlock}${falseBlock}${secretBlock}${lore}
+${rel}${othersLine}${knownBlock}${falseBlock}${secretBlock}${eventsBlock}${driftBlock}${lore}
 
 ▌寫作規則（必須遵守）
 ① 以第一人稱或第三人稱限定視角回應，語言 100% 符合你的性格和說話方式
@@ -177,7 +206,14 @@ export function buildUserMessage({ char, scene, act, history }) {
     txt += '────────────────────────────────\n\n';
   }
 
-  // 章節進度小抄：把本章稍早（落在最近 20 條視窗之外）的內容補回來，維持長章連續性
+  // 跨場景交接：把前一場的收尾帶進來（換場不失憶），僅在有值時注入
+  if (scene.incomingContext && scene.incomingContext.trim()) {
+    txt += '【前情提要（你記得上一場發生的事，細節可能已模糊）】\n';
+    txt += scene.incomingContext.trim() + '\n\n';
+    txt += '────────────────────────────────\n\n';
+  }
+
+  // 章節進度小抄：把本章稍早（落在最近視窗之外）的內容補回來，維持長章連續性
   if (scene.handoffSummary && scene.handoffSummary.trim()) {
     txt += '【本章稍早的進度（你記得發生過這些，但細節已模糊）】\n';
     txt += scene.handoffSummary.trim() + '\n\n';
@@ -186,11 +222,13 @@ export function buildUserMessage({ char, scene, act, history }) {
 
   txt += `【現在：${act?.title ?? ''} › ${scene.title}】\n`;
 
-  if (!history.length) {
+  // 單一視角：只送這個角色「聽得到」的對話（旁白私密事件、悄悄話、內心 OS 都被過濾）
+  const visible = visibleHistory(history, char.id);
+  if (!visible.length) {
     txt += '（場景剛剛開始。你是第一個開口或行動的人。環境安靜得出奇。）\n';
   } else {
-    // 最近 20 條（從 25 縮減以節省 token），截斷過長的單條至 200 字
-    history.slice(-20).forEach(m => {
+    // 最近 N 條，截斷過長的單條至 200 字
+    visible.slice(-HISTORY_WINDOW).forEach(m => {
       if (m.isNarrator) {
         txt += `\n  ── ${m.text} ──\n`;
       } else {
@@ -261,6 +299,33 @@ ${historyText}
   return { system, user };
 }
 
+/**
+ * 增量壓縮：把「先前的小抄 + 新增的對話」合併更新成一份最新小抄。
+ * 給自動壓縮 worker 用——不必每次重壓整章，token 恆定。
+ */
+export function buildIncrementalHandoffPrompts(scene, act, prevSummary, newMsgs) {
+  const system = `你是小說的「章節進度交接員」。這是一段長場景的續寫：已有一份先前的進度小抄，再加上一批新對話。
+請把兩者「合併更新」成一份新的、連貫的最新進度小抄（不是只寫新的那段，而是整合成完整的最新版）。
+要求：
+- 客觀第三人稱、條列重點，控制在 8～12 行內。
+- 必須涵蓋：① 已發生的關鍵事件 ② 角色狀態與彼此關係變化 ③ 未解伏筆／懸念 ④ 當前情緒張力 ⑤ 劇情往哪走。
+- 只寫實際發生過的事，不要腦補。
+- 直接輸出小抄內容，不要前言、不要標題。`;
+
+  const newText = (newMsgs ?? [])
+    .map(m => (m.isNarrator ? `[事件] ${m.text}` : `${m.speakerName}：${m.text}`))
+    .join('\n');
+
+  const user = `章節：${act?.title ?? ''} › ${scene.title}
+${prevSummary && prevSummary.trim() ? `先前的進度小抄：\n${prevSummary.trim()}\n` : '（先前尚無小抄）\n'}
+新發生的對話：
+${newText || '（無）'}
+
+請輸出「合併後」的最新進度小抄：`;
+
+  return { system, user };
+}
+
 // ── 角色狀態反思 ──────────────────────────────────────────────────────────────
 export function buildReflectionPrompts(char, scene, act) {
   const system = `你是一位小說助理。根據以下場景對話，分析角色「${char.name}」在這段經歷後的心理與生理狀態變化。
@@ -284,6 +349,72 @@ export function buildReflectionPrompts(char, scene, act) {
 ${histText}
 
 請輸出更新後的狀態描述：`;
+
+  return { system, user };
+}
+
+/**
+ * 反思 V2：一次輸出「新狀態 + 一件遭遇事件 + 選擇性的性格漂移」。
+ * - state 更新 currentState（本就設計成動態欄位）
+ * - event 追加進 encounteredEvents（角色卡的「遭遇事件」日誌，不覆蓋）
+ * - drift 追加進 personalityDrift（細微漂移，corePersonality 永遠不動）
+ * 傳入 visibleHist（已依單一視角過濾），確保反思也不是上帝視角。
+ */
+export function buildReflectionV2Prompts(char, scene, act, visibleHist) {
+  const system = `你是小說角色心理分析師。根據角色「${char.name}」在這段場景中「親身經歷」的內容，輸出他的變化。
+輸出純 JSON（不要 markdown、不要多餘文字）：
+{"state":"更新後的當前狀態（第三人稱現在式，1-2 句：情緒＋身體＋新形成的想法）","event":"這段對他而言最關鍵的一件遭遇（一句話，之後他會一直記得）","drift":"若這段經歷讓他的性格出現細微鬆動就寫一句方向性描述，否則給空字串"}
+規則：
+- 只根據他在場、看得到的內容分析，不要用上帝視角，也不要引用他不在場時的事。
+- drift 是細微、方向性的（例：「對權威更不信任了一點」「開始懷疑自己一直相信的說法」），不是翻轉人設；沒有明顯變化就給 ""。
+- 嚴格輸出可被 JSON.parse 解析的物件。`;
+
+  const histText = (visibleHist ?? [])
+    .map(m => (m.isNarrator ? `[事件] ${m.text}` : `${m.speakerName}：${m.text}`))
+    .join('\n');
+
+  const user = `角色：${char.name}
+核心性格（不可改變）：${char.corePersonality || '（未設定）'}
+現有狀態：${char.currentState || '（未設定）'}
+
+他在【${act?.title ?? ''}・${scene.title}】親身經歷的：
+${histText || '（無）'}
+
+請輸出 JSON：`;
+
+  return { system, user };
+}
+
+// ── 輕量一致性檢查（生成後校驗，命中標紅，不自動改）───────────────────────────
+/**
+ * 檢查某角色的一句發言，是否和他的設定/已知事實/本章進度矛盾，
+ * 或洩漏了他「不該知道」的資訊（上帝視角穿幫）。只標問題，不改稿。
+ */
+export function buildConsistencyCheckPrompts(char, msgText, scene) {
+  const system = `你是小說連續性審查員。判斷角色「${char.name}」的這句發言，是否有以下問題：
+① 和他的核心性格／已知事實／本章進度自相矛盾；
+② 洩漏了他這個「單一視角」角色不該知道的資訊（上帝視角穿幫）；
+③ 明顯 OOC（脫離人設）。
+輸出純 JSON：{"ok":true 或 false,"issues":["具體問題（引用哪裡矛盾）"]}
+只挑真正的矛盾或穿幫，用字風格不算問題。沒問題就 {"ok":true,"issues":[]}。`;
+
+  const facts = [
+    ...(char.knownFacts ?? []).map(x => `確定知道：${x}`),
+    ...(char.falseBeliefs ?? []).map(x => `誤以為真：${x}`),
+    ...(char.secretFacts ?? []).map(x => `隱藏秘密：${x}`),
+  ].join('\n');
+
+  const user = `角色：${char.name}
+核心性格：${char.corePersonality || '（未設定）'}
+當前狀態：${char.currentState || '（未設定）'}
+私有知識：
+${facts || '（無）'}
+本章進度小抄：${scene.handoffSummary || '（無）'}
+
+他剛說的這句：
+${msgText}
+
+請輸出 JSON：`;
 
   return { system, user };
 }
@@ -409,6 +540,37 @@ ${historyText}`;
   return { system, user };
 }
 
+/**
+ * 長場景分段轉稿：只轉「這一段」對話，並承接前一段結尾。
+ * 供 ProseModal 在對話過長時分段呼叫，避免單次 token 爆掉。
+ */
+export function buildProseChunkPrompts(scene, act, style, msgs, part) {
+  const styleDesc = PROSE_STYLES[style] ?? PROSE_STYLES.hardboiled;
+  const system = `你是一位專業小說作家。將「劇本式推演記錄」轉化為文學性的小說散文。
+
+【寫作風格】：${styleDesc}
+
+這是一個長場景的第 ${part.index}/${part.total} 段。${part.index > 1 ? '請自然承接前文的語氣與情境，不要重寫開頭、不要加任何小標題或「續前」字樣。' : ''}
+【轉化要求】
+1. 大量環境感官描寫（視覺、聲音、氣味、溫度）與人物肢體、微表情、內心活動。
+2. 對話自然融入敘述，避免「名字：台詞」的劇本格式。
+3. 旁白/事件無縫融入場景敘述。
+4. 只輸出這一段的小說文本，不要前言、後記或標題。`;
+
+  const historyText = (msgs ?? [])
+    .map(m => (m.isNarrator ? `[旁白/事件] ${m.text}` : `${m.speakerName}：${m.text}`))
+    .join('\n');
+
+  const user = `場景：${act?.title ?? ''} › ${scene.title}
+環境描述：${scene.setting}
+${scene.plotGoal ? `場景核心張力：${scene.plotGoal}` : ''}
+${part.prevTail ? `\n前一段的結尾（僅供承接，請勿重寫這段內容）：\n…${part.prevTail}\n` : ''}
+本段劇本記錄：
+${historyText}`;
+
+  return { system, user };
+}
+
 // ── Imagen 配圖：英文提示（由 Gemini 從劇情組裝）──────────────────────────────
 
 /** 供 api.js `buildEnglishImagePrompt` 使用的 system 指令 */
@@ -445,6 +607,17 @@ export function buildImageContextZh(scene, act, presentChars) {
   return lines.join('\n');
 }
 
+/** 單一角色的生圖脈絡（角色肖像用，不夾場景對白） */
+export function buildCharImageContextZh(char) {
+  return [
+    `【角色】${char?.name || ''}`,
+    char?.background && `背景：${char.background}`,
+    char?.corePersonality && `性格：${char.corePersonality}`,
+    char?.currentState && `當前狀態：${char.currentState}`,
+    char?.speakingStyle && `說話風格：${char.speakingStyle}`,
+  ].filter(Boolean).join('\n');
+}
+
 // ── Brainstorming (Rough Draft Generator) ───────────────────────────────────
 
 export function buildBrainstormSystemPrompt() {
@@ -452,13 +625,13 @@ export function buildBrainstormSystemPrompt() {
 
 請根據作者提供的概念，生成以下內容：
 1. 核心衝突 (Primary Conflict)：定義故事最核心的動力。
-2. 角色設定 (Key Characters)：提供 2-3 位核心角色，包含姓名、背景與核心性格。
+2. 角色設定 (Key Characters)：提供 2-3 位核心角色，包含姓名、背景、核心性格，以及「單一視角」需要的私有知識（各給 1-2 條：確定知道的事、不會說的秘密、誤以為為真的事）。
 3. 劇情大綱 (Plot Outline)：將故事分為「三幕式結構」(或起承轉合)，並在每一幕下列出 2-3 個關鍵場景 (Scenes)。
 
 請使用 JSON 格式回傳，結構如下（僅輸出此一 JSON 物件，勿加 markdown 或說明文字）：
 {
   "conflict": "...",
-  "characters": [{ "name": "...", "background": "...", "personality": "..." }],
+  "characters": [{ "name": "...", "background": "...", "personality": "...", "knownFacts": ["..."], "secretFacts": ["..."], "falseBeliefs": ["..."] }],
   "outline": [
     { "actTitle": "第一幕：...", "scenes": [{ "title": "...", "plotGoal": "...", "setting": "..." }] }
   ]

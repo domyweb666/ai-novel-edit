@@ -73,6 +73,9 @@ export default function QuickStartModal({ onClose }) {
           name: c.name,
           background: c.background,
           corePersonality: c.personality,
+          knownFacts: Array.isArray(c.knownFacts) ? c.knownFacts : [],
+          secretFacts: Array.isArray(c.secretFacts) ? c.secretFacts : [],
+          falseBeliefs: Array.isArray(c.falseBeliefs) ? c.falseBeliefs : [],
         });
       });
 
