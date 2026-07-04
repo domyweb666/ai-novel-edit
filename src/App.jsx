@@ -78,6 +78,9 @@ function AppInner() {
   const [showQuickStart, setShowQuickStart] = useState(false);
   const [claudeStatus, setClaudeStatus] = useState({ reachable: true, available: true });
   const [claudeModel, setClaudeModelState] = useState(getClaudeModel());
+  const [showBackendHelp, setShowBackendHelp] = useState(false); // 後端狀態說明＋重試
+  const [checkingBackend, setCheckingBackend] = useState(false);
+  const [moreExports, setMoreExports] = useState(false); // 漢堡選單「更多匯出格式」
 
   const toggleModel = () => {
     const next = claudeModel.includes('opus') ? 'claude-sonnet-5' : 'claude-opus-4-8';
@@ -279,9 +282,18 @@ function AppInner() {
                 <MenuSection title="匯出 / 匯入">
                   <MenuBtn icon={<Download size={15} />} label="儲存 JSON" onClick={() => { saveJSON(); setMenuOpen(false); }} />
                   <MenuBtn icon={<Upload size={15} />} label="載入 JSON" onClick={() => { fileRef.current?.click(); setMenuOpen(false); }} />
-                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 即時存檔" onClick={() => { exportProjectWord('current'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 正式稿" onClick={() => { exportProjectWord('canon'); setMenuOpen(false); }} />
-                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word — 草稿" onClick={() => { exportProjectWord('working'); setMenuOpen(false); }} />
+                  <MenuBtn icon={<FileText size={15} />} label="匯出 Word" onClick={() => { exportProjectWord('current'); setMenuOpen(false); }} />
+                  <MenuBtn
+                    icon={<ChevronDown size={15} className={`transition-transform ${moreExports ? 'rotate-180' : ''}`} />}
+                    label={moreExports ? '收起更多格式' : '更多格式…'}
+                    onClick={() => setMoreExports(v => !v)}
+                  />
+                  {moreExports && (
+                    <>
+                      <MenuBtn icon={<FileText size={15} />} label="Word — 正式稿" onClick={() => { exportProjectWord('canon'); setMenuOpen(false); }} />
+                      <MenuBtn icon={<FileText size={15} />} label="Word — 草稿" onClick={() => { exportProjectWord('working'); setMenuOpen(false); }} />
+                    </>
+                  )}
                 </MenuSection>
               </div>
             )}
@@ -292,22 +304,25 @@ function AppInner() {
         <div className="ml-auto flex items-center gap-2">
           <button
             onClick={toggleModel}
-            title="切換寫作模型（Sonnet 跑量 / Opus 拼品質）"
+            title="切換寫作模型（⚡ 快速＝Sonnet 跑量 / ✨ 精緻＝Opus 拼品質）"
             className="px-2.5 py-1.5 rounded-lg text-xs font-bold tracking-wide bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
           >
-            {claudeModel.includes('opus') ? 'Opus' : 'Sonnet'}
+            {claudeModel.includes('opus') ? '✨ 精緻' : '⚡ 快速'}
           </button>
-          <span
-            title={claudeStatus.available ? 'Claude 訂閱就緒' : (claudeStatus.reachable ? '後端在，但 claude CLI 未登入' : '本機後端未啟動（跑 start-novel.bat）')}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold ${
+          {/* 狀態燈可點：離線時給出路（怎麼啟動＋一鍵重試），不再是死燈 */}
+          <button
+            type="button"
+            onClick={() => setShowBackendHelp(true)}
+            title={claudeStatus.available ? 'Claude 訂閱就緒（點擊看詳情）' : '點擊查看怎麼啟動後端'}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
               claudeStatus.available
-                ? 'bg-emerald-500/10 text-emerald-600'
-                : 'bg-amber-500/10 text-amber-600'
+                ? 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20'
+                : 'bg-amber-500/10 text-amber-600 hover:bg-amber-500/20'
             }`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${claudeStatus.available ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
             {claudeStatus.available ? 'Claude' : (claudeStatus.reachable ? '未登入' : '後端離線')}
-          </span>
+          </button>
 
           {/* Gemini key（選填，只給 RAG 檢索 + 生圖用）*/}
           {!apiKey ? (
@@ -319,6 +334,48 @@ function AppInner() {
             <button onClick={() => setShowKeyInput(true)} title="修改 API Key" className="p-2 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 rounded-lg">
               <Key size={14} />
             </button>
+          )}
+          {showBackendHelp && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-sm" onClick={() => setShowBackendHelp(false)}>
+              <div className="bg-white dark:bg-stone-900 p-6 rounded-2xl shadow-2xl border border-stone-200 dark:border-stone-800 w-[26rem] max-w-[92vw] space-y-4" onClick={e => e.stopPropagation()}>
+                <h3 className="font-headline italic text-lg text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <span className={`w-2 h-2 rounded-full ${claudeStatus.available ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
+                  Claude 後端狀態
+                </h3>
+                <p className="text-sm leading-relaxed text-stone-600 dark:text-stone-300">
+                  {claudeStatus.available
+                    ? '一切就緒：文字生成走你的 Claude 訂閱，可以開始寫了。'
+                    : claudeStatus.reachable
+                      ? '後端有開，但 claude CLI 還沒登入。請開一個終端機執行 claude 並完成登入，再按下方重新檢查。'
+                      : '本機後端還沒啟動。文字生成需要它把請求轉給你的 Claude 訂閱。'}
+                </p>
+                {!claudeStatus.reachable && (
+                  <div className="rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 p-4 text-sm leading-relaxed text-stone-600 dark:text-stone-300 space-y-1.5">
+                    <div className="font-semibold text-stone-800 dark:text-stone-100">怎麼啟動（一次搞定）</div>
+                    <div>1. 打開專案資料夾</div>
+                    <div>2. 點兩下 <code className="rounded bg-stone-200 dark:bg-stone-800 px-1.5 py-0.5 text-[13px]">start-novel.bat</code></div>
+                    <div>3. 它會自動開後端＋前端＋瀏覽器，等狀態燈變綠即可</div>
+                  </div>
+                )}
+                <div className="flex gap-3">
+                  <button
+                    onClick={async () => {
+                      setCheckingBackend(true);
+                      const s = await checkClaude();
+                      setClaudeStatus(s);
+                      setCheckingBackend(false);
+                      if (s.available) toast.success('Claude 後端已就緒！');
+                      else toast.warn(s.reachable ? '後端在，但 claude CLI 還沒登入。' : '還是連不到後端，請先跑 start-novel.bat。');
+                    }}
+                    disabled={checkingBackend}
+                    className="flex-1 btn-primary-editorial py-2.5 rounded-xl text-sm font-bold disabled:opacity-50"
+                  >
+                    {checkingBackend ? '檢查中…' : '重新檢查'}
+                  </button>
+                  <button onClick={() => setShowBackendHelp(false)} className="px-4 py-2.5 text-sm text-stone-500 hover:text-stone-800 dark:hover:text-stone-200">關閉</button>
+                </div>
+              </div>
+            </div>
           )}
           {showKeyInput && (
             <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-sm">

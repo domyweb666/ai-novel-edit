@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumina Scribe 使用流程</title>
+<style>
+  :root {
+    --ink: #1c1917;
+    --ink-soft: #57534e;
+    --ink-faint: #a8a29e;
+    --ground: #fafaf9;
+    --card: #ffffff;
+    --line: #e7e5e4;
+    --emerald: #065f46;
+    --emerald-deep: #064e3b;
+    --emerald-wash: #ecfdf3;
+    --amber: #b45309;
+    --amber-wash: #fffbeb;
+    --serif: "Noto Serif TC", "PMingLiU", Georgia, serif;
+    --sans: "Noto Sans TC", "Microsoft JhengHei", -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.75;
+  }
+  .page {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 56px 24px 80px;
+  }
+
+  /* ── 頁首 ─────────────────────────────── */
+  header.masthead {
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 32px;
+    margin-bottom: 48px;
+  }
+  .eyebrow {
+    font-size: 12px;
+    letter-spacing: .28em;
+    text-transform: uppercase;
+    color: var(--emerald);
+    font-weight: 700;
+    margin-bottom: 12px;
+  }
+  h1 {
+    font-family: var(--serif);
+    font-weight: 600;
+    font-size: clamp(30px, 5vw, 42px);
+    line-height: 1.25;
+    margin: 0 0 14px;
+    text-wrap: balance;
+  }
+  h1 .latin { font-style: italic; color: var(--emerald-deep); }
+  .masthead p {
+    color: var(--ink-soft);
+    max-width: 40em;
+    margin: 0;
+  }
+
+  /* ── 主脊柱流程 ────────────────────────── */
+  .flow { position: relative; }
+  .flow::before {
+    content: "";
+    position: absolute;
+    left: 21px;
+    top: 8px;
+    bottom: 8px;
+    width: 2px;
+    background: linear-gradient(to bottom, var(--emerald) 0%, var(--line) 100%);
+  }
+  .stage {
+    position: relative;
+    padding-left: 68px;
+    margin-bottom: 44px;
+  }
+  .stage:last-child { margin-bottom: 0; }
+  .stage-node {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--emerald-deep);
+    color: #fff;
+    font-family: var(--serif);
+    font-size: 19px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 0 6px var(--ground);
+    font-variant-numeric: tabular-nums;
+  }
+  .stage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+  .stage h2 {
+    font-family: var(--serif);
+    font-size: 23px;
+    font-weight: 700;
+    margin: 0;
+    line-height: 44px;
+  }
+  .stage-tag {
+    font-size: 12px;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    font-weight: 600;
+  }
+  .stage > p.lede {
+    margin: 0 0 16px;
+    color: var(--ink-soft);
+    max-width: 42em;
+  }
+
+  /* ── 步驟卡 ───────────────────────────── */
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .cards.single { grid-template-columns: 1fr; }
+  @media (max-width: 640px) { .cards { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px 18px;
+  }
+  .card h3 {
+    margin: 0 0 6px;
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--emerald-deep);
+  }
+  .card p { margin: 0; font-size: 14.5px; color: var(--ink-soft); }
+  .card code {
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 13px;
+    background: #f5f5f4;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 1px 6px;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .kbd { font-weight: 700; color: var(--ink); }
+
+  /* 狀態燈 */
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
+  .dot.ok { background: #10b981; }
+  .dot.warn { background: #f59e0b; }
+
+  /* 分岔（二選一） */
+  .fork { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: stretch; }
+  @media (max-width: 640px) { .fork { grid-template-columns: 1fr; } .fork .or { padding: 2px 0; } }
+  .fork .or {
+    align-self: center;
+    font-size: 12px;
+    letter-spacing: .2em;
+    color: var(--ink-faint);
+    font-weight: 700;
+    text-align: center;
+  }
+  .card.recommended { border-color: var(--emerald); background: var(--emerald-wash); }
+  .badge {
+    display: inline-block;
+    font-size: 11px;
+    letter-spacing: .1em;
+    font-weight: 700;
+    color: var(--emerald);
+    border: 1px solid currentColor;
+    border-radius: 99px;
+    padding: 0 8px;
+    margin-left: 8px;
+    vertical-align: 2px;
+  }
+
+  /* ── 核心循環 ─────────────────────────── */
+  .loop {
+    border: 2px dashed var(--emerald);
+    border-radius: 14px;
+    background: linear-gradient(180deg, var(--emerald-wash), var(--card) 140px);
+    padding: 22px 22px 18px;
+    position: relative;
+  }
+  .loop-label {
+    position: absolute;
+    top: -12px;
+    left: 18px;
+    background: var(--emerald-deep);
+    color: #fff;
+    font-size: 12px;
+    letter-spacing: .18em;
+    font-weight: 700;
+    border-radius: 99px;
+    padding: 2px 14px;
+  }
+  .loop-steps { display: flex; flex-direction: column; gap: 0; }
+  .lstep { display: flex; gap: 14px; }
+  .lstep-rail { display: flex; flex-direction: column; align-items: center; width: 28px; flex-shrink: 0; }
+  .lstep-dot {
+    width: 28px; height: 28px; border-radius: 50%;
+    border: 2px solid var(--emerald);
+    background: var(--card);
+    color: var(--emerald-deep);
+    font-size: 13px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .lstep-rail::after { content: ""; flex: 1; width: 2px; background: var(--emerald); opacity: .35; margin: 4px 0; }
+  .lstep:last-child .lstep-rail::after { display: none; }
+  .lstep-body { padding-bottom: 20px; min-width: 0; }
+  .lstep:last-child .lstep-body { padding-bottom: 4px; }
+  .lstep h3 { margin: 2px 0 4px; font-size: 16.5px; font-weight: 700; }
+  .lstep p { margin: 0 0 8px; font-size: 14.5px; color: var(--ink-soft); max-width: 44em; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font-size: 13px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    padding: 2px 12px;
+    color: var(--ink-soft);
+  }
+  .chip.primary { border-color: var(--emerald); color: var(--emerald-deep); background: #fff; font-weight: 600; }
+  .chip.privacy { border-color: #fcd34d; background: var(--amber-wash); color: var(--amber); font-weight: 600; }
+
+  .loop-back {
+    margin-top: 18px;
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-size: 14px;
+    color: var(--emerald-deep);
+    font-weight: 600;
+  }
+  .loop-back .arrow { font-size: 18px; line-height: 1; }
+
+  /* 私密備註 */
+  .note {
+    margin-top: 14px;
+    background: var(--amber-wash);
+    border: 1px solid #fde68a;
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-size: 14px;
+    color: var(--amber);
+  }
+  .note strong { color: inherit; }
+
+  /* ── 頁尾 ─────────────────────────────── */
+  footer {
+    margin-top: 56px;
+    border-top: 1px solid var(--line);
+    padding-top: 18px;
+    font-size: 13px;
+    color: var(--ink-faint);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .stage { animation: rise .45s ease both; }
+    .stage:nth-child(2) { animation-delay: .05s; }
+    .stage:nth-child(3) { animation-delay: .1s; }
+    .stage:nth-child(4) { animation-delay: .15s; }
+    .stage:nth-child(5) { animation-delay: .2s; }
+    .stage:nth-child(6) { animation-delay: .25s; }
+    @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  }
+</style>
+</head>
+<body>
+
+<div class="page">
+  <header class="masthead">
+    <div class="eyebrow">User Flow · AI 小說推演工作台</div>
+    <h1><span class="latin">Lumina Scribe</span> 使用流程</h1>
+    <p>核心概念：你不直接寫小說，而是當「導演」——建好角色與場景，讓 AI 分別扮演每個角色互相推演（每個角色只知道自己聽得到的事），最後把劇本轉成散文。</p>
+  </header>
+
+  <div class="flow">
+
+    <!-- ① 啟動 -->
+    <section class="stage">
+      <div class="stage-node">1</div>
+      <div class="stage-head"><h2>啟動</h2><span class="stage-tag">每次使用的第一步</span></div>
+      <p class="lede">後端沒起來，所有 AI 功能都不會動——先看頂欄狀態燈再開工。</p>
+      <div class="cards">
+        <div class="card">
+          <h3>跑 <code>start-novel.bat</code></h3>
+          <p>同時啟動本機 Python 後端（走 Claude 訂閱，不耗 API key）與前端介面。</p>
+        </div>
+        <div class="card">
+          <h3>確認狀態燈</h3>
+          <p><span class="dot ok"></span><span class="kbd">Claude</span>＝就緒可寫；<span class="dot warn"></span><span class="kbd">後端離線</span>＝回頭檢查後端視窗。</p>
+        </div>
+        <div class="card">
+          <h3>Gemini Key（選填）</h3>
+          <p>只有「RAG 世界觀檢索」和「生圖配圖」需要。純寫作可以完全不填。</p>
+        </div>
+        <div class="card">
+          <h3>挑寫作模型</h3>
+          <p>頂欄一鍵切換：<span class="kbd">Sonnet</span> 跑量便宜、<span class="kbd">Opus</span> 拼品質。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ② 建立專案 -->
+    <section class="stage">
+      <div class="stage-node">2</div>
+      <div class="stage-head"><h2>建立專案</h2><span class="stage-tag">新書只做一次</span></div>
+      <p class="lede">空專案會自動跳出精靈；老手也可以全手動。</p>
+      <div class="fork">
+        <div class="card recommended">
+          <h3>Quick Start 精靈<span class="badge">推薦</span></h3>
+          <p>輸入 1~3 句故事概念 → AI 腦暴生成核心衝突、2~3 位角色（含私有知識）、三幕大綱 → 一鍵套用成整個專案骨架。</p>
+        </div>
+        <div class="or">或</div>
+        <div class="card">
+          <h3>手動搭骨架</h3>
+          <p>左側「劇本結構」新增幕與場景；選單「素材」新增角色。適合已有大綱的情況。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ③ 設定素材 -->
+    <section class="stage">
+      <div class="stage-node">3</div>
+      <div class="stage-head"><h2>設定素材</h2><span class="stage-tag">選單「素材」，越細角色越像人</span></div>
+      <div class="cards">
+        <div class="card">
+          <h3>角色卡</h3>
+          <p>背景、核心性格（永不變）、說話方式、當前狀態，加上私有知識三欄：<span class="kbd">確定知道的事／不會說的秘密／誤以為真的事</span>——這是「單一視角」的燃料。</p>
+        </div>
+        <div class="card">
+          <h3>世界觀 Lorebook</h3>
+          <p>關鍵詞＋描述。推演時自動注入：全量載入，或有 Gemini key 時走 RAG 向量檢索省 token。</p>
+        </div>
+        <div class="card single" style="grid-column: 1 / -1;">
+          <h3>關係矩陣</h3>
+          <p>角色兩兩之間的信任度（0~100）與備註，會轉成「你對其他在場角色的態度」注入每次生成；之後也能讓 AI 依劇情自動演化。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ④ 場景寫作循環 -->
+    <section class="stage">
+      <div class="stage-node">4</div>
+      <div class="stage-head"><h2>場景寫作循環</h2><span class="stage-tag">核心工作區，一場戲跑一輪</span></div>
+      <p class="lede">日常九成的時間都在這個圈裡。</p>
+      <div class="loop">
+        <div class="loop-label">CORE LOOP</div>
+        <div class="loop-steps">
+
+          <div class="lstep">
+            <div class="lstep-rail"><div class="lstep-dot">A</div></div>
+            <div class="lstep-body">
+              <h3>場景設定</h3>
+              <p>環境描述、<span class="kbd">場景目標</span>（導演系統：AI 會暗中把劇情引向這裡，但不明說）、勾選在場角色、前情提要。</p>
+            </div>
+          </div>
+
+          <div class="lstep">
+            <div class="lstep-rail"><div class="lstep-dot">B</div></div>
+            <div class="lstep-body">
+              <h3>推演</h3>
+              <p>手動或自動，讓角色一句句把戲演出來。</p>
+              <div class="chips">
+                <span class="chip primary">點角色按鈕 → 他接一句</span>
+                <span class="chip primary">輸入旁白/事件推劇情</span>
+                <span class="chip privacy">🔒 誰聽得到 → 悄悄話</span>
+                <span class="chip">自動推演 N 輪</span>
+                <span class="chip">自動寫本幕（跨場景）</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="lstep">
+            <div class="lstep-rail"><div class="lstep-dot">C</div></div>
+            <div class="lstep-body">
+              <h3>連續性維護</h3>
+              <p>對話一長就處理，長章才不會失憶或穿幫。多數有自動 worker 代勞。</p>
+              <div class="chips">
+                <span class="chip">壓縮本章進度小抄（自動）</span>
+                <span class="chip">角色反思：更新狀態＋遭遇事件</span>
+                <span class="chip">一致性檢查（抓穿幫標紅）</span>
+                <span class="chip">關係自動演化</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="lstep">
+            <div class="lstep-rail"><div class="lstep-dot">D</div></div>
+            <div class="lstep-body">
+              <h3>產出</h3>
+              <p>戲演完，把劇本變成成品素材。</p>
+              <div class="chips">
+                <span class="chip primary">轉化為散文（冷硬派／純文學／第一人稱／電影感）</span>
+                <span class="chip">一鍵配圖：角色／場景／互動</span>
+                <span class="chip">保存場景版本・草稿/正式稿・分支</span>
+              </div>
+            </div>
+          </div>
+
+        </div>
+        <div class="loop-back">
+          <span class="arrow">↺</span>
+          <span>換下一場：新場景自動帶入上一場的進度小抄（換場不失憶）→ 回到 A</span>
+        </div>
+      </div>
+      <div class="note">
+        <strong>單一視角是本工具的靈魂：</strong>用「誰聽得到」發出的悄悄話與私密事件，不在聽眾名單裡的角色永遠不會知道——連他的長期記憶都不會寫入。想演資訊差、誤會、瞞局，就靠這個。
+      </div>
+    </section>
+
+    <!-- ⑤ 幕結束 -->
+    <section class="stage">
+      <div class="stage-node">5</div>
+      <div class="stage-head"><h2>幕結束</h2><span class="stage-tag">一幕演完時</span></div>
+      <div class="cards">
+        <div class="card">
+          <h3>結束本幕反思</h3>
+          <p>進階模式裡一鍵批次更新本幕所有角色的狀態，把這幕的經歷沉澱進角色卡。</p>
+        </div>
+        <div class="card">
+          <h3>自動跳下一幕</h3>
+          <p>切到下一幕第一場（沒有就自動建立），插入「新幕開始」標記 → 回到步驟 4 繼續。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ⑥ 匯出與保命 -->
+    <section class="stage">
+      <div class="stage-node">6</div>
+      <div class="stage-head"><h2>匯出與備份</h2><span class="stage-tag">隨時可做</span></div>
+      <div class="cards">
+        <div class="card">
+          <h3>章節編排 → 匯出</h3>
+          <p>把場景組合成章節，匯出 <span class="kbd">Word</span>（即時稿／正式稿／草稿三種）或 <span class="kbd">JSON</span> 完整存檔。</p>
+        </div>
+        <div class="card">
+          <h3>自動備份</h3>
+          <p>每 5 分鐘自動備份到本機，保留最近 6 份；匯入覆蓋前也會先存快照。選單「備份／還原」隨時救回。</p>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <footer>
+    <span>資料全存在本機瀏覽器 IndexedDB，不上雲。</span>
+    <span>文字生成走 Claude 訂閱（本機後端）；RAG 與生圖走 Gemini（選填）。</span>
+  </footer>
+</div>
+
+</body>
+</html>

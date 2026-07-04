@@ -9,6 +9,7 @@ import {
 } from './prompts';
 import { resolveLore } from './resolveLore';
 import { useNovelStore } from './store';
+import { isAutoReflectOn } from './autoReflectFlag';
 import { toast } from './Toast';
 
 export function useAutoWrite({
@@ -54,13 +55,19 @@ export function useAutoWrite({
     }
   }, [apiKey, currentScene, currentAct, characters, relationships, lorebook, loreMode]);
 
-  const runAuto = async () => {
+  // roundsOverride：外部（如空畫布「讓故事開始」）可指定輪數，不吃 UI 設定
+  const runAuto = async (roundsOverride) => {
     if (!ensureSceneWritable()) return;
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
     if (!currentScene) return;
     const actors = characters.filter(c => (currentScene.presentCharacterIds ?? []).includes(c.id));
     if (!actors.length) { toast.warn('請先設定在場角色'); return; }
-    const rounds = Math.max(1, Math.min(20, Number(autoRounds) || 1));
+    const rounds = Math.max(1, Math.min(20, Number(roundsOverride ?? autoRounds) || 1));
+
+    // 省心模式：自動推演前自動存一份版本快照，跑壞了隨時可還原
+    if (isAutoReflectOn() && (currentScene.history ?? []).length > 0) {
+      dispatch({ type: 'SAVE_SCENE_VERSION', sceneId: currentScene.sceneId, name: `${currentScene.title}（AutoRun 前快照）`, note: '省心模式自動快照' });
+    }
     const narratorEvery = Math.max(0, Math.min(20, Number(autoNarratorEvery) || 0));
     const stopKeyword = autoStopKeyword.trim();
 
@@ -186,6 +193,11 @@ export function useAutoWrite({
     if (!currentAct || !currentScene) return;
     const rounds = Math.max(1, Math.min(20, Number(autoRounds) || 1));
     if (!window.confirm(`自動連續推演「${currentAct.title}」從目前場景起的所有場景？\n每場跑 ${rounds} 輪，跑完自動壓縮進度並帶入下一場。可隨時按停止。`)) return;
+
+    // 省心模式：起跑前為當前場景存快照
+    if (isAutoReflectOn() && (currentScene.history ?? []).length > 0) {
+      dispatch({ type: 'SAVE_SCENE_VERSION', sceneId: currentScene.sceneId, name: `${currentScene.title}（本幕編排前快照）`, note: '省心模式自動快照' });
+    }
 
     autoStopRef.current = false;
     setActRunning(true);

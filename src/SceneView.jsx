@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
   Play, RefreshCw, BookOpen, Sparkles, Brain, Feather,
-  Settings2, Settings, ChevronDown, ChevronUp, Users, Archive, Link2, Flag, SlidersHorizontal, Zap,
+  Settings2, Settings, ChevronDown, ChevronUp, Users, Archive, Link2, Flag, SlidersHorizontal, Zap, Check,
   Image as ImageIcon, X, Download, BarChart3,
 } from 'lucide-react';
 import { useNovel } from './context';
@@ -79,6 +79,8 @@ const SceneView = forwardRef(function SceneView(
   const [autoReflectUI, setAutoReflectUI] = useState(isAutoReflectOn());
   const [checkingConsistency, setCheckingConsistency] = useState(false);
   const [flaggedMsgs, setFlaggedMsgs] = useState({}); // { [msgId]: issues[] }
+  const [finishingScene, setFinishingScene] = useState(false); // 「完成本場」一鍵收尾進行中
+  const [maintOpen, setMaintOpen] = useState(false); // 維護工具列（低頻手動操作）收合
   // Auto-collapse config when scene already has setting & characters filled in
   const sceneReady = rawCurrentScene?.setting?.trim() && (rawCurrentScene?.presentCharacterIds ?? []).length > 0;
   const [configOpen, setConfigOpen] = useState(!sceneReady);
@@ -229,6 +231,58 @@ const SceneView = forwardRef(function SceneView(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiKey, currentScene, currentAct, characters, relationships, lorebook, loreMode, dispatch, audienceIds]);
 
+  // ── 一鍵「繼續」：自動挑下一位發言者（接在上一位之後輪流），不用想該誰說話 ──
+  const continueNext = () => {
+    if (!presentChars.length) { toast.warn('請先在場景設定中選擇在場角色'); return; }
+    const hist = currentScene?.history ?? [];
+    const lastSpeakerId = [...hist].reverse().find(m => !m.isNarrator)?.speakerId;
+    const idx = presentChars.findIndex(c => c.id === lastSpeakerId);
+    const next = presentChars[(idx + 1) % presentChars.length]; // 找不到（-1）就從第一位開始
+    generate(next);
+  };
+
+  // ── 一鍵「完成本場」：壓縮小抄 → 關係演化 → 反思在場角色 → 帶入下一場並跳轉 ──
+  const finishScene = async () => {
+    if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
+    if (!currentScene || !currentAct) return;
+    const histLen = (currentScene.history ?? []).length;
+    if (histLen < 4) { toast.info('本場對話還太短，再推進幾句再收尾吧。'); return; }
+    if (!window.confirm(`完成「${currentScene.title}」？\n將自動：壓縮進度小抄 → 更新角色關係與狀態 → 帶入下一場並跳轉。`)) return;
+    setFinishingScene(true);
+    try {
+      toast.info('1/4 壓縮本場進度…');
+      const { system, user } = buildHandoffPrompts(currentScene, currentAct);
+      const summary = ((await callLLM(system, user)) || '').trim();
+      if (summary) useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary, histLen);
+
+      toast.info('2/4 更新角色關係…');
+      try { await evolveRelationships(); } catch { /* 關係演化失敗不擋收尾 */ }
+
+      toast.info('3/4 更新角色狀態…');
+      for (const char of presentChars) {
+        try { await reflectState(char, { silent: true }); } catch { /* 單角失敗不擋收尾 */ }
+      }
+
+      toast.info('4/4 準備下一場…');
+      const scenesInAct = currentAct.scenes ?? [];
+      const idx = scenesInAct.findIndex(s => s.sceneId === currentScene.sceneId);
+      const nextScene = idx >= 0 ? scenesInAct[idx + 1] : null;
+      if (nextScene) {
+        if (summary) useNovelStore.getState().setSceneIncoming(nextScene.sceneId, summary);
+        dispatch({ type: 'SELECT_SCENE', actId: currentAct.actId, sceneId: nextScene.sceneId });
+        toast.success(`本場完成！已切換到「${nextScene.title}」並帶入前情。`);
+      } else {
+        // ADD_SCENE 會自動把這場剛壓好的小抄帶進新場景的前情提要
+        dispatch({ type: 'ADD_SCENE', actId: currentAct.actId });
+        toast.success('本場完成！已建立下一場並帶入前情。');
+      }
+    } catch (e) {
+      toast.error('完成本場失敗：' + e.message);
+    } finally {
+      setFinishingScene(false);
+    }
+  };
+
   // 手動把上一場的進度帶進本場「前情提要」（換場不失憶）
   const bridgeFromPrev = () => {
     if (!currentScene) return;
@@ -294,7 +348,8 @@ const SceneView = forwardRef(function SceneView(
   };
 
   // ── AI 角色反思 V2：更新狀態 + 追加遭遇事件 + 記性格漂移（單一視角，不覆蓋核心）──
-  const reflectState = async (char) => {
+  // opts.silent：批次呼叫（完成本場）時不逐角跳成功 toast
+  const reflectState = async (char, opts = {}) => {
     if (!isClaudeReady() || !currentScene?.history.length) return;
     setReflecting(char.id);
     try {
@@ -309,7 +364,7 @@ const SceneView = forwardRef(function SceneView(
         if (data.event?.trim()) store.appendCharEvent(char.id, { ts: now, sceneId: currentScene.sceneId, sceneTitle: currentScene.title, text: data.event.trim() });
         if (data.drift && data.drift.trim()) store.appendCharDrift(char.id, { ts: now, note: data.drift.trim() });
         store.setCharReflectMark(char.id, currentScene.sceneId, visible.length);
-        toast.success(`已更新 ${char.name.split(' ')[0]} 的狀態${data.event?.trim() ? '，並記下一筆遭遇事件' : ''}${data.drift?.trim() ? '＋性格漂移' : ''}。`);
+        if (!opts.silent) toast.success(`已更新 ${char.name.split(' ')[0]} 的狀態${data.event?.trim() ? '，並記下一筆遭遇事件' : ''}${data.drift?.trim() ? '＋性格漂移' : ''}。`);
       } else if (raw?.trim()) {
         // 後援：AI 沒吐 JSON 就當純狀態文字用
         dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: raw.trim() } });
@@ -535,7 +590,21 @@ const SceneView = forwardRef(function SceneView(
         generating={generating}
         generatingId={generatingId}
         endRef={chatEndRef}
+        onKickstart={presentChars.length > 0 && !currentScene.canonLocked && !generating ? () => runAuto(3) : undefined}
       />
+
+      {/* 對話夠長且還沒轉稿：浮出明顯的轉散文 CTA（最終產出不該藏在小字裡） */}
+      {(currentScene.history ?? []).length >= 15 && !(currentScene.proseOutput ?? '').trim() && (
+        <div className="mt-4 flex justify-center">
+          <button
+            type="button"
+            onClick={onOpenProse}
+            className="inline-flex items-center gap-2 rounded-full border border-amber-300/70 bg-amber-50/80 px-6 py-2.5 text-sm font-semibold text-amber-800 shadow-sm transition-all hover:bg-amber-100 hover:shadow dark:border-amber-700/40 dark:bg-amber-950/30 dark:text-amber-400 dark:hover:bg-amber-900/40"
+          >
+            <Feather size={15} /> 這場戲差不多了？一鍵轉成散文
+          </button>
+        </div>
+      )}
 
       {/* ── Prose output panel ─────────────────────────────────── */}
       {(currentScene?.proseOutput ?? '').trim() && (
@@ -674,6 +743,21 @@ const SceneView = forwardRef(function SceneView(
           {/* Character action buttons */}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-stone-400 uppercase tracking-wider shrink-0 font-semibold">推演</span>
+            {/* 一鍵繼續：自動接棒下一位角色，最高頻操作放最前面 */}
+            {presentChars.length > 0 && (
+              <button
+                onClick={continueNext}
+                disabled={generating || currentScene.canonLocked}
+                title="自動輪到下一位角色接話，不用想該誰說"
+                className={`flex items-center gap-1.5 rounded-full px-5 py-1.5 text-sm font-bold tracking-wide transition-all
+                  ${generating
+                    ? 'cursor-not-allowed border border-[var(--outline-variant)] bg-[var(--surface-container-high)] text-[var(--on-surface-variant)] dark:bg-[#1e293b] dark:text-[var(--ds-text-muted)]'
+                    : 'bg-gradient-to-br from-emerald-700 to-emerald-900 text-white shadow-lg shadow-emerald-900/20 hover:opacity-90 active:scale-95 dark:from-emerald-600 dark:to-emerald-800'}`}
+              >
+                {generating ? <Sparkles size={13} className="animate-spin" /> : <Play size={13} />}
+                繼續
+              </button>
+            )}
             {presentChars.map(char => {
               const isThis = generating && generatingId === char.id;
               const color = getColor(char.id, characters);
@@ -907,7 +991,7 @@ const SceneView = forwardRef(function SceneView(
           </div>
           )}
 
-          {/* Secondary actions */}
+          {/* Secondary actions：日常只留「完成本場」，低頻維護動作收進「維護」下拉 */}
           <div className="flex items-center justify-between">
             <button
               onClick={() => {
@@ -922,15 +1006,37 @@ const SceneView = forwardRef(function SceneView(
               <RefreshCw size={11} /> 清空畫布
             </button>
 
-            <div className="flex flex-wrap items-center gap-3">
-              {/* 自動反思開關（預設關；開啟後角色每累積若干句自動反思、追加遭遇事件，較耗訂閱） */}
+            <div className="flex items-center gap-2">
+              {/* 一鍵收尾：壓縮小抄→關係→反思→帶入下一場，取代一串手動步驟 */}
+              <button
+                onClick={finishScene}
+                disabled={finishingScene || generating || !(currentScene.history ?? []).length}
+                title="自動：壓縮進度小抄 → 更新角色關係與狀態 → 帶入下一場並跳轉"
+                className="flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-50 px-4 py-1.5 text-[13px] font-bold text-emerald-700 transition-all hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-400 dark:hover:bg-emerald-900/40"
+              >
+                {finishingScene ? <Sparkles size={12} className="animate-spin" /> : <Check size={12} />}
+                {finishingScene ? '收尾中…' : '完成本場'}
+              </button>
+              <button
+                onClick={() => setMaintOpen(v => !v)}
+                className={`flex items-center gap-1 rounded-full border px-3 py-1.5 text-[13px] transition-colors ${maintOpen ? 'border-stone-300 bg-stone-100 text-stone-700 dark:border-stone-600 dark:bg-stone-800 dark:text-stone-200' : 'border-stone-200 text-stone-400 hover:text-stone-600 dark:border-stone-700 dark:hover:text-stone-300'}`}
+                title="低頻手動操作：狀態反思、記憶壓縮、一致性檢查等"
+              >
+                維護 {maintOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+            </div>
+          </div>
+
+          {maintOpen && (
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200/60 bg-stone-50/40 p-3 dark:border-stone-800/60 dark:bg-stone-900/30">
+              {/* 省心模式（預設關）：自動反思 worker ＋ 自動推演前自動存版本快照，較耗訂閱 */}
               <button
                 type="button"
                 onClick={() => { const v = !autoReflectUI; setAutoReflect(v); setAutoReflectUI(v); }}
-                title="開啟後，角色每累積若干句他看得到的對話，就自動更新狀態並追加一筆遭遇事件（較耗 Claude 訂閱）"
+                title="開啟後全自動維護連續性：角色每累積若干句對話自動反思更新狀態；自動推演前自動存版本快照，跑壞了隨時可還原（較耗 Claude 訂閱）"
                 className={`flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[13px] transition-colors ${autoReflectUI ? 'border-sky-500/40 bg-sky-50 text-sky-600 dark:bg-sky-950/30 dark:text-sky-400' : 'border-stone-200 text-stone-400 hover:text-stone-600 dark:border-stone-700'}`}
               >
-                <Brain size={11} /> 自動反思：{autoReflectUI ? '開' : '關'}
+                <Brain size={11} /> 省心模式：{autoReflectUI ? '開' : '關'}
               </button>
 
               {/* Reflect state buttons per character */}
@@ -1041,7 +1147,7 @@ const SceneView = forwardRef(function SceneView(
               </button>
               )}
             </div>
-          </div>
+          )}
 
         </div>
         </div>

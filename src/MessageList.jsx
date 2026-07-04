@@ -4,7 +4,7 @@
 // 帶著整個 SceneView（2000+ 行）一起重繪。編輯狀態也內聚在這裡。
 // ─────────────────────────────────────────────────────────────────────
 import React, { memo, useState } from 'react';
-import { BookOpen, GitBranch } from 'lucide-react';
+import { BookOpen, GitBranch, Play } from 'lucide-react';
 import { useNovelStore } from './store';
 import { getColor } from './colors';
 
@@ -121,6 +121,7 @@ const MessageList = memo(function MessageList({
   generating,
   generatingId,
   endRef,
+  onKickstart, // 有值＝場景就緒可一鍵開場（自動推演數輪）；undefined＝顯示設定提示
 }) {
   const [editingMsgId, setEditingMsgId] = useState(null);
   const [editDraft, setEditDraft] = useState('');
@@ -140,11 +141,29 @@ const MessageList = memo(function MessageList({
   return (
     <div className="min-h-[12rem] space-y-12 px-1 py-6 pb-14 sm:space-y-14 sm:px-4 sm:pb-20">
       {(history ?? []).length === 0 ? (
-        <div className="h-full flex flex-col items-center justify-center text-stone-600 gap-3 select-none">
+        <div className="h-full flex flex-col items-center justify-center text-stone-600 gap-4 select-none py-6">
           <BookOpen size={44} className="text-stone-700" />
-          <p className="text-center text-base leading-relaxed text-stone-600 dark:text-stone-400">
-            在上方設定好場景後，<br />點擊下方按鈕讓角色開始行動
-          </p>
+          {onKickstart ? (
+            <>
+              <p className="text-center text-base leading-relaxed text-stone-600 dark:text-stone-400">
+                角色已就位。
+              </p>
+              <button
+                type="button"
+                onClick={onKickstart}
+                className="inline-flex items-center gap-2 rounded-full bg-gradient-to-br from-emerald-700 to-emerald-900 px-8 py-3 text-base font-bold tracking-wide text-white shadow-xl shadow-emerald-900/25 transition-all hover:opacity-90 active:scale-95 dark:from-emerald-600 dark:to-emerald-800"
+              >
+                <Play size={16} /> 讓故事開始
+              </button>
+              <p className="text-center text-sm text-stone-400 dark:text-stone-500">
+                會自動推演 3 輪；之後隨時按下方「繼續」推進，或輸入旁白轉動劇情
+              </p>
+            </>
+          ) : (
+            <p className="text-center text-base leading-relaxed text-stone-600 dark:text-stone-400">
+              在上方設定好場景後，<br />點擊下方按鈕讓角色開始行動
+            </p>
+          )}
         </div>
       ) : (
         (history ?? []).map((msg, idx) => {
