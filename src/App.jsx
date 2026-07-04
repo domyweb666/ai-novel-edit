@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import {
   Download, Upload, ChevronDown, Search, FileText, Wand2, Rows3, BarChart3,
   Moon, Sun, PanelLeft, PanelLeftClose,
@@ -8,29 +8,31 @@ import { NovelProvider, dispatch } from './context';
 import { useNovelStore } from './store';
 import Sidebar from './Sidebar';
 import SceneView from './SceneView';
-import {
-  LorebookModal, RelationshipModal,
-  CharacterModal, CharactersModal, ProseModal,
-} from './Modals';
-import { SearchModal } from './SearchModal';
-import { CharacterCoachModal } from './CharacterCoachModal';
-import { ChaptersModal } from './ChaptersModal';
-import { StatsModal } from './StatsModal';
-import { BranchMapModal } from './BranchMapModal';
-import { BackupModal } from './BackupModal';
-import { buildFullProjectMarkdown } from './markdownExport';
 import { exportFullProjectWord } from './exportWord';
 import AutoMemoryWorker from './AutoMemoryWorker';
 import AutoHandoffWorker from './AutoHandoffWorker';
 import AutoReflectWorker from './AutoReflectWorker';
 import { savePreImportBackup, pushBackup } from './backup';
 import { BACKUP_INTERVAL_MS } from './constants';
-import StoryboardView from './StoryboardView';
-import BrainstormView from './BrainstormView';
-import QuickStartModal from './QuickStartModal';
-import { AudienceSimulatorModal } from './AudienceSimulator';
 import { ToastProvider, toast } from './Toast';
 import { checkClaude, getClaudeModel, setClaudeModel } from './api';
+
+// 次要視圖與所有 Modal 動態載入：主 bundle 只留寫作主畫面，首屏快
+const StoryboardView = lazy(() => import('./StoryboardView'));
+const BrainstormView = lazy(() => import('./BrainstormView'));
+const QuickStartModal = lazy(() => import('./QuickStartModal'));
+const LorebookModal = lazy(() => import('./Modals').then(m => ({ default: m.LorebookModal })));
+const RelationshipModal = lazy(() => import('./Modals').then(m => ({ default: m.RelationshipModal })));
+const CharacterModal = lazy(() => import('./Modals').then(m => ({ default: m.CharacterModal })));
+const CharactersModal = lazy(() => import('./Modals').then(m => ({ default: m.CharactersModal })));
+const ProseModal = lazy(() => import('./Modals').then(m => ({ default: m.ProseModal })));
+const SearchModal = lazy(() => import('./SearchModal').then(m => ({ default: m.SearchModal })));
+const CharacterCoachModal = lazy(() => import('./CharacterCoachModal').then(m => ({ default: m.CharacterCoachModal })));
+const ChaptersModal = lazy(() => import('./ChaptersModal').then(m => ({ default: m.ChaptersModal })));
+const StatsModal = lazy(() => import('./StatsModal').then(m => ({ default: m.StatsModal })));
+const BranchMapModal = lazy(() => import('./BranchMapModal').then(m => ({ default: m.BranchMapModal })));
+const BackupModal = lazy(() => import('./BackupModal').then(m => ({ default: m.BackupModal })));
+const AudienceSimulatorModal = lazy(() => import('./AudienceSimulator').then(m => ({ default: m.AudienceSimulatorModal })));
 
 function MenuSection({ title, children }) {
   return (
@@ -78,16 +80,12 @@ function AppInner() {
   const [claudeModel, setClaudeModelState] = useState(getClaudeModel());
 
   const toggleModel = () => {
-    const next = claudeModel.includes('opus') ? 'claude-sonnet-4-6' : 'claude-opus-4-8';
+    const next = claudeModel.includes('opus') ? 'claude-sonnet-5' : 'claude-opus-4-8';
     setClaudeModel(next);
     setClaudeModelState(next);
   };
 
   const fileRef = useRef(null);
-  const mdMenuRef = useRef(null);
-  const docMenuRef = useRef(null);
-  const moreMenuRef = useRef(null);
-  const footerMoreBtnRef = useRef(null);
   const sceneViewRef = useRef(null);
   const menuRef = useRef(null);
 
@@ -172,19 +170,6 @@ function AppInner() {
     URL.revokeObjectURL(url);
   };
 
-  const exportProjectMarkdown = mode => {
-    const md = buildFullProjectMarkdown(useNovelStore.getState(), mode);
-    const safe = (novelTitle || '小說').replace(/[\\/:*?"<>|]/g, '_');
-    const blob = new Blob([md], { type: 'text/markdown; charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safe}.全專案.${mode}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-    URL.revokeObjectURL(url);
-  };
-
   const exportProjectWord = mode => {
     exportFullProjectWord(useNovelStore.getState(), mode);
   };
@@ -221,10 +206,6 @@ function AppInner() {
 
   const navigateToScene = (actId, sceneId) => {
     dispatch({ type: 'SELECT_SCENE', actId, sceneId });
-  };
-
-  const openModal = m => {
-    setModal(m);
   };
 
   return (
@@ -388,23 +369,28 @@ function AppInner() {
         </div>
         {viewMode === 'storyboard' && (
           <div className="flex min-h-[calc(100dvh-3.5rem)] w-full flex-col bg-[var(--surface-container-lowest)] dark:bg-[var(--ds-background)]">
-            <StoryboardView 
-              onSelectScene={(actId, sceneId) => {
-                dispatch({ type: 'SELECT_SCENE', actId, sceneId });
-                setViewMode('scene');
-                setSidebarCollapsed(false);
-              }} 
-            />
+            <Suspense fallback={<div className="p-8 text-sm text-stone-400">載入看板…</div>}>
+              <StoryboardView
+                onSelectScene={(actId, sceneId) => {
+                  dispatch({ type: 'SELECT_SCENE', actId, sceneId });
+                  setViewMode('scene');
+                  setSidebarCollapsed(false);
+                }}
+              />
+            </Suspense>
           </div>
         )}
         {viewMode === 'brainstorm' && (
           <div className="flex min-h-[calc(100dvh-3.5rem)] w-full flex-col">
-             <BrainstormView />
+            <Suspense fallback={<div className="p-8 text-sm text-stone-400">載入腦暴…</div>}>
+              <BrainstormView />
+            </Suspense>
           </div>
         )}
       </div>
       <input ref={fileRef} type="file" accept=".json" className="hidden" onChange={loadNovel} />
 
+      <Suspense fallback={null}>
       {showSearch && (
         <SearchModal
           onClose={() => setShowSearch(false)}
@@ -441,6 +427,7 @@ function AppInner() {
       {modal === 'chapters' && <ChaptersModal onClose={() => setModal(null)} />}
       {modal === 'branchmap' && <BranchMapModal onClose={() => setModal(null)} />}
       {showQuickStart && <QuickStartModal onClose={() => setShowQuickStart(false)} />}
+      </Suspense>
     </div>
   );
 }
