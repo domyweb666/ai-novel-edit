@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,7 +23,8 @@ import claude_client
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("novel.api")
 
-DEFAULT_MODEL = "claude-sonnet-4-6"
+# 可用環境變數 NOVEL_CLAUDE_MODEL 覆寫，不用改碼
+DEFAULT_MODEL = os.environ.get("NOVEL_CLAUDE_MODEL", "claude-sonnet-5")
 
 app = FastAPI(title="AI Novel Edit backend", version="0.1.0")
 

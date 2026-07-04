@@ -21,7 +21,7 @@ function withTimeout(ms) {
 const BACKEND =
   (typeof localStorage !== 'undefined' && localStorage.getItem('novel_backend_url')) ||
   'http://127.0.0.1:8770';
-const DEFAULT_MODEL = 'claude-sonnet-4-6';
+const DEFAULT_MODEL = 'claude-sonnet-5';
 
 function currentModel() {
   try {
