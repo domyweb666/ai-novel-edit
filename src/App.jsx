@@ -15,7 +15,9 @@ import AutoReflectWorker from './AutoReflectWorker';
 import { savePreImportBackup, pushBackup } from './backup';
 import { BACKUP_INTERVAL_MS } from './constants';
 import { ToastProvider, toast } from './Toast';
-import { checkClaude, getClaudeModel, setClaudeModel } from './api';
+import { checkClaude } from './api';
+import ProjectSelector from './ProjectSelector';
+import { backToSelector } from './novelManager';
 
 // 次要視圖與所有 Modal 動態載入：主 bundle 只留寫作主畫面，首屏快
 const StoryboardView = lazy(() => import('./StoryboardView'));
@@ -77,16 +79,9 @@ function AppInner() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showQuickStart, setShowQuickStart] = useState(false);
   const [claudeStatus, setClaudeStatus] = useState({ reachable: true, available: true });
-  const [claudeModel, setClaudeModelState] = useState(getClaudeModel());
   const [showBackendHelp, setShowBackendHelp] = useState(false); // 後端狀態說明＋重試
   const [checkingBackend, setCheckingBackend] = useState(false);
   const [moreExports, setMoreExports] = useState(false); // 漢堡選單「更多匯出格式」
-
-  const toggleModel = () => {
-    const next = claudeModel.includes('opus') ? 'claude-sonnet-5' : 'claude-opus-4-8';
-    setClaudeModel(next);
-    setClaudeModelState(next);
-  };
 
   const fileRef = useRef(null);
   const sceneViewRef = useRef(null);
@@ -144,9 +139,14 @@ function AppInner() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Show Quick Start wizard when project appears empty
+  // 新建小說後自動開 Quick Start；或預設空專案仍空時也開
   useEffect(() => {
     const snapshot = useNovelStore.getState();
+    if (snapshot.pendingQuickStart) {
+      setShowQuickStart(true);
+      useNovelStore.setState({ pendingQuickStart: false });
+      return;
+    }
     const acts = snapshot.acts || [];
     const firstScene = acts[0]?.scenes?.[0];
     const isEmpty = snapshot.novelTitle === '我的小說'
@@ -211,6 +211,8 @@ function AppInner() {
     dispatch({ type: 'SELECT_SCENE', actId, sceneId });
   };
 
+  const backToProjects = () => { backToSelector(); };
+
   return (
     <div className="flex min-h-screen flex-col overflow-x-hidden bg-[var(--surface)] text-[var(--on-surface)]">
 
@@ -240,6 +242,16 @@ function AppInner() {
               className={`px-3 py-1.5 rounded-md transition-all ${viewMode === 'storyboard' ? 'bg-white dark:bg-stone-700 text-emerald-700 dark:text-emerald-400 shadow-sm font-bold' : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'}`}
             >看板</button>
           </div>
+
+          {/* 切換 / 管理小說 */}
+          <button
+            onClick={backToProjects}
+            title="切換 / 管理小說"
+            className="flex items-center gap-1.5 max-w-[9rem] px-2.5 py-1.5 rounded-lg text-stone-500 hover:bg-stone-200/50 dark:text-stone-400 dark:hover:bg-stone-800/50 transition-colors"
+          >
+            <BookOpen size={15} className="shrink-0" />
+            <span className="truncate normal-case tracking-normal text-[13px]">{novelTitle}</span>
+          </button>
 
           {/* Search button */}
           <button onClick={() => setShowSearch(true)} title="全文搜尋 (Ctrl+K)" className="p-2 text-stone-500 hover:bg-stone-200/50 dark:hover:bg-stone-800/50 rounded-lg">
@@ -302,13 +314,12 @@ function AppInner() {
         
         {/* Claude 訂閱狀態 + 寫作模型切換 */}
         <div className="ml-auto flex items-center gap-2">
-          <button
-            onClick={toggleModel}
-            title="切換寫作模型（⚡ 快速＝Sonnet 跑量 / ✨ 精緻＝Opus 拼品質）"
-            className="px-2.5 py-1.5 rounded-lg text-xs font-bold tracking-wide bg-stone-100 text-stone-600 hover:bg-stone-200 dark:bg-stone-800 dark:text-stone-300"
+          <div
+            title="自動配模型：大綱、角色等「規劃」用 Opus 拼結構與創意；正文寫作、壓縮、反思等「寫字」用 Sonnet 跑量、又快又省額度。"
+            className="hidden sm:flex items-center px-2.5 py-1.5 rounded-lg text-xs font-medium tracking-wide bg-stone-100 text-stone-500 dark:bg-stone-800 dark:text-stone-400 cursor-default"
           >
-            {claudeModel.includes('opus') ? '✨ 精緻' : '⚡ 快速'}
-          </button>
+            規劃 Opus · 寫字 Sonnet
+          </div>
           {/* 狀態燈可點：離線時給出路（怎麼啟動＋一鍵重試），不再是死燈 */}
           <button
             type="button"
@@ -490,14 +501,19 @@ function AppInner() {
 }
 
 export default function App() {
+  const currentNovelId = useNovelStore(s => s.currentNovelId);
   return (
     <ToastProvider>
-      <NovelProvider>
-        <AppInner />
-        <AutoMemoryWorker />
-        <AutoHandoffWorker />
-        <AutoReflectWorker />
-      </NovelProvider>
+      {currentNovelId ? (
+        <NovelProvider>
+          <AppInner />
+          <AutoMemoryWorker />
+          <AutoHandoffWorker />
+          <AutoReflectWorker />
+        </NovelProvider>
+      ) : (
+        <ProjectSelector />
+      )}
     </ToastProvider>
   );
 }

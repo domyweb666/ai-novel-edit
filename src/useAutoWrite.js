@@ -3,7 +3,7 @@
 // 全部狀態與流程，從 SceneView 抽出。SceneView 只負責把回傳值接到 UI。
 // ─────────────────────────────────────────────────────────────────────
 import { useState, useRef, useCallback } from 'react';
-import { callLLM, callLLMCached, isClaudeReady } from './api';
+import { callLLM, callLLMCached, UTILITY_MODEL, WRITING_MODEL, isClaudeReady } from './api';
 import {
   buildStableSystemPrompt, buildVolatileContext, buildUserMessage, buildHandoffPrompts,
 } from './prompts';
@@ -47,7 +47,7 @@ export function useAutoWrite({
       const volatileCtx = buildVolatileContext({ scene: sceneInput, act: currentAct });
       const user = buildUserMessage({ char, scene: sceneInput, act: currentAct, history: historyInput });
       const fullUser = volatileCtx + '\n\n' + user;
-      const text = await callLLMCached(stablePrompt, fullUser);
+      const text = await callLLMCached(stablePrompt, fullUser, WRITING_MODEL);
       return text || '（角色沉默不語……）';
     } catch (e) {
       toast.error('生成失敗：' + e.message);
@@ -183,7 +183,7 @@ export function useAutoWrite({
     const stablePrompt = buildStableSystemPrompt({ char, characters, relationships, lorebook: relevantLore, scene, loreMode, history });
     const volatileCtx = buildVolatileContext({ scene, act });
     const user = buildUserMessage({ char, scene, act, history });
-    const text = await callLLMCached(stablePrompt, volatileCtx + '\n\n' + user);
+    const text = await callLLMCached(stablePrompt, volatileCtx + '\n\n' + user, WRITING_MODEL);
     return (text || '').trim();
   };
 
@@ -239,7 +239,7 @@ export function useAutoWrite({
         // 壓縮本場進度並橋接到下一場
         try {
           const { system, user } = buildHandoffPrompts({ ...sc, history: virtualHistory }, freshAct);
-          const summary = await callLLM(system, user);
+          const summary = await callLLM(system, user, UTILITY_MODEL);
           if (summary?.trim()) {
             useNovelStore.getState().setSceneHandoff(sc.sceneId, summary.trim(), virtualHistory.length);
             const nextId = sceneOrder[si + 1];

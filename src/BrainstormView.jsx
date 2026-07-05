@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Sparkles, Save, Trash2, Layout, Users, Zap, Loader2 } from 'lucide-react';
 import { useNovelStore } from './store';
-import { callLLM, isClaudeReady } from './api';
+import { callLLM, PLANNING_MODEL, isClaudeReady } from './api';
 import { parseModelJsonObject } from './jsonExtract';
 import { buildBrainstormSystemPrompt, buildBrainstormUserPrompt } from './prompts';
 import { toast } from './Toast';
@@ -23,7 +23,7 @@ export default function BrainstormView() {
     try {
       const sys = buildBrainstormSystemPrompt();
       const user = buildBrainstormUserPrompt(brainstorm.concept);
-      const res = await callLLM(sys, user);
+      const res = await callLLM(sys, user, PLANNING_MODEL);
 
       const data = parseModelJsonObject(res);
       if (data && (data.conflict != null || data.characters != null || data.outline != null)) {

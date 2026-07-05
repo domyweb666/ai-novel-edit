@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNovel } from './context';
-import { Plus, GripVertical, Clapperboard, Users } from 'lucide-react';
+import { Plus, GripVertical, Clapperboard, Users, Sparkles } from 'lucide-react';
+import EnhanceOutlineModal from './EnhanceOutlineModal';
 
 const DND_TYPE = 'scene-card';
 
@@ -11,6 +12,7 @@ export default function StoryboardView({ onSelectScene }) {
   const [draggedScene, setDraggedScene] = useState(null);
   const [dragOverAct, setDragOverAct] = useState(null);
   const [dragOverIdx, setDragOverIdx] = useState(null);
+  const [enhanceOpen, setEnhanceOpen] = useState(false);
 
   const getCharColor = (charId) => {
     const idx = characters.findIndex(c => c.id === charId);
@@ -71,9 +73,17 @@ export default function StoryboardView({ onSelectScene }) {
 
   return (
     <div className="flex-1 h-screen overflow-x-auto bg-[var(--surface-container-lowest)] dark:bg-[var(--ds-background)] p-8">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold font-serif text-[var(--on-surface)] dark:text-[var(--ds-text)] mb-2">大綱看板 (Storyboard)</h1>
-        <p className="text-sm text-[var(--on-surface-variant)] dark:text-[var(--ds-text-muted)]">拖曳場景卡片以重新編排劇情結構。點擊即可進入寫作視圖。</p>
+      <div className="mb-8 flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold font-serif text-[var(--on-surface)] dark:text-[var(--ds-text)] mb-2">大綱看板 (Storyboard)</h1>
+          <p className="text-sm text-[var(--on-surface-variant)] dark:text-[var(--ds-text-muted)]">拖曳場景卡片以重新編排劇情結構。點擊即可進入寫作視圖。</p>
+        </div>
+        <button
+          onClick={() => setEnhanceOpen(true)}
+          className="shrink-0 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-sm transition-colors"
+        >
+          <Sparkles size={15} /> AI 拓展情節
+        </button>
       </div>
 
       <div className="flex items-start gap-6 h-[calc(100%-6rem)]">
@@ -167,6 +177,8 @@ export default function StoryboardView({ onSelectScene }) {
           <Plus size={24} />
         </button>
       </div>
+
+      {enhanceOpen && <EnhanceOutlineModal onClose={() => setEnhanceOpen(false)} />}
     </div>
   );
 }

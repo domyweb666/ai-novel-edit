@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNovelStore } from './store';
-import { callLLM, isClaudeReady } from './api';
+import { callLLM, UTILITY_MODEL, isClaudeReady } from './api';
 import { buildMemorySummaryPrompts } from './prompts';
 
 export default function AutoMemoryWorker() {
@@ -48,7 +48,7 @@ export default function AutoMemoryWorker() {
       const { system, user } = buildMemorySummaryPrompts(char, mem);
       // Give UI breathing room
       await new Promise(r => setTimeout(r, 1500));
-      const summary = await callLLM(system, user);
+      const summary = await callLLM(system, user, UTILITY_MODEL);
       if (summary) {
         // Update store directly
         useNovelStore.getState().updateMemSummary(char.id, mem.sceneId, summary);

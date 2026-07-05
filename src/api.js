@@ -20,8 +20,16 @@ function withTimeout(ms) {
 // ── 本機後端設定 ─────────────────────────────────────────────
 const BACKEND =
   (typeof localStorage !== 'undefined' && localStorage.getItem('novel_backend_url')) ||
-  'http://127.0.0.1:8770';
+  'http://127.0.0.1:8791';
 const DEFAULT_MODEL = 'claude-sonnet-5';
+
+// 分工配模型（固定，不靠手動切換）：
+// - 規劃類（大綱編排／腦暴／拓展情節／角色設計）用 Opus 拼結構與創意。
+// - 寫字類（場景續寫／自動推演／劇本轉散文）用 Sonnet 跑量，又快又省額度。
+// - 背景雜務（進度壓縮／反思／記憶壓縮／一致性檢查／關係演化／幕批次反思／讀者模擬）也用 Sonnet。
+export const PLANNING_MODEL = 'claude-opus-4-8';
+export const WRITING_MODEL = 'claude-sonnet-5';
+export const UTILITY_MODEL = 'claude-sonnet-5';
 
 function currentModel() {
   try {
@@ -133,16 +141,17 @@ async function* backendStream(system, prompt, model, history) {
 }
 
 // ── 文字生成（全部改走 Claude 訂閱）─────────────────────────────
-export async function callLLM(system, prompt) {
-  return backendGenerate(system, prompt);
+// 第三個參數 model 可選：不傳→吃使用者切換的 currentModel()；傳 UTILITY_MODEL→固定 Sonnet 跑背景雜務。
+export async function callLLM(system, prompt, model) {
+  return backendGenerate(system, prompt, model);
 }
 
-export async function* callLLMStream(system, prompt) {
-  yield* backendStream(system, prompt);
+export async function* callLLMStream(system, prompt, model) {
+  yield* backendStream(system, prompt, model);
 }
 
-export async function callLLMCached(stableSystem, volatilePrompt) {
-  return backendGenerate(stableSystem, volatilePrompt);
+export async function callLLMCached(stableSystem, volatilePrompt, model) {
+  return backendGenerate(stableSystem, volatilePrompt, model);
 }
 
 // ── 以下維持 Google Gemini（Claude 不會做這兩件事）─────────────

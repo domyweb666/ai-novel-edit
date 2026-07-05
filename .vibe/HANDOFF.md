@@ -1,44 +1,39 @@
-# Handoff：對齊「AI 模擬角色自動寫稿」目標，一次做完 P0/P1/P2 全部優化
+# Handoff: Port 修復 + 多本小說 + AI 角色/情節 + 規劃/寫字分模型
 
-> 產出時間：2026-07-04
-> 前一會話的最後狀態，給下一個會話接續用
+> 產出時間：2026-07-05 16:56
+> 前一會話最後狀態，給下一個會話接續用
 
 ## ✅ 這次完成了什麼
-
-分支 `feat/align-autowrite`，全程 `vite build` + `eslint`（我的檔案 0 error）+ dev server 實測無 console error。與 main 相比 23 檔、+1704/−1083。
-
-- 階段1：刪死碼 `cacheManager.js`/`LuminaRail.jsx`、砍 `AutoOptimizer.jsx`、藏 Audience/BranchMap 入口
-- 階段2 P0：單一視角過濾（`prompts.visibleHistory`+`store.addMsg`+「誰聽得到」UI）、修 `rag.js` 欄位名 bug、`AutoHandoffWorker` 自動增量壓縮進度、匯入護欄+`backup.js`環形備份+`BackupModal`、autosave debounce
-- 階段3 P1：生圖持久化（`imageStore.js` blob 存獨立 DB）、反思V2（追加 encounteredEvents+personalityDrift）、`AutoReflectWorker`（預設關）、lorebook RAG fallback、ProseModal 串流+分段轉稿+備份、api.js 逾時、建卡三路徑補私有知識三欄
-- 階段4 P2：跨場景交接橋（incomingContext）、book-level「自動寫本幕」、輕量一致性檢查、常數集中 `constants.js`
-- 更新 `.vibe/診斷報告-對齊自動寫稿目標.md` 補實作完成紀錄
+- 修復 port 衝突：前端 `5173→5273`、後端 `8770→8791`（原 5173 撞到 `E:\一體化卡片盒`），Vite 加 `strictPort` 鎖定；清掉舊後端孤兒行程
+- 模型分工（最終版）：規劃類（生成大綱/腦暴/AI 拓展情節/建角色/角色助手）→ **Opus**；寫字類（場景續寫/自動推演/劇本轉散文）＋背景雜務（壓縮/反思/記憶/一致性/關係/幕批次/讀者模擬）→ **Sonnet**。移除頂欄手動切換鈕，改自動配 + 靜態說明標籤
+- AI 角色生成：「快速建立角色」升級成模糊提示 →性格/過往/**MBTI**，名字可留空由 AI 取；`mkChar` 加 `mbti` 欄並餵進寫作 prompt
+- 看板 AI 拓展情節：新增 `EnhanceOutlineModal`，一句劇情走向 →結構化場景卡，可選「新增一幕」或「塞進現有某幕」，重用 Quick Start 大綱引擎
+- 多本小說專案選擇畫面：`ProjectSelector`（新增/改名/換封面/刪除/切換）；儲存層改多本（登錄表 + 每本各自 IndexedDB key）；舊單本存檔**自動搬遷（非破壞，保留原 key）**；備份鍵按小說 id 命名空間
+- 驗證：`npm run build` 通過、49 單元測試全綠、preview 實測（搬遷/開啟/切換/看板 AI/角色 MBTI）皆正常
 
 ## 🚧 還沒做完 / 待決定
+- 舊的全域備份 key `novel_backup_ring` 在改成 per-novel 後成孤兒，未清理（無害，可日後 GC）
+- 每本小說各存一份 `apiKey`；切本時盡力沿用，但非全域單一來源（可日後抽成 app 級設定）
+- 新建空白小說的 QuickStart 觸發靠 `pendingQuickStart` 旗標，若之後改路由要留意
 
-- **合 main**：本會話已 commit + push（`feat/align-autowrite`）。是否合 main 由使用者決定（未做）。
-- **真機驗證 AI 流程**：dev server 只驗了 UI 渲染。生成本身要本機 Python 後端（`start-novel.bat`）跑著才會動。自動寫本幕、生圖、一致性檢查、反思V2 都還沒跑過真實一輪。
-- **既有使用者的舊存檔**：新欄位（encounteredEvents/images/incomingContext/handoffCoveredCount 等）靠程式碼 `?? []` 防禦，rehydrate 不會 normalize。理論上安全，但沒用「舊 IndexedDB 資料」實測過。
-
-## 📌 關鍵決策（這次定下來的，下次別再爭論）
-
-- **兩項刻意不做**（風險 > 收益，與「防崩盤」矛盾）：① 版本快照改存 diff/摘要 → 會毀「載入版本＝還原整條 history」；② personalMemory 改存 id 引用 → 會連動毀 editMsg/pastMemories/AutoMemoryWorker。膨脹已由 debounce+生圖不進persist+注入上限+增量壓縮緩解。
-- 單一視角用 `message.audience`（undefined=全體）；自動推演維持公開，只有手動發言/旁白吃聽眾設定。
-- AutoReflectWorker 預設關（較燒訂閱），開關存 localStorage `novel_auto_reflect`。
+## 📌 關鍵決策（下次別再爭論）
+- port 定為 **5273 / 8791**，與 `E:\一體化卡片盒`（5173）並存
+- 模型策略最終版＝**規劃 Opus、寫字 Sonnet**（與更早一版「正文 Opus」相反，以這版為準）
+- 多本切換用 zustand persist `skipHydration` + `setOptions({name})` + `rehydrate()`，不手改儲存層
+- 搬遷策略：複製舊 `novel_autosave_v3` → `novel_autosave_v3::<id>`，**原 key 保留不刪**
 
 ## 📂 下個會話最重要的檔案
-
-- `.vibe/診斷報告-對齊自動寫稿目標.md` ← 完整診斷 + 實作完成紀錄（先讀這份）
-- `src/prompts.js`、`src/store.js`、`src/SceneView.jsx` ← 三個主改檔
-- 新檔：`src/constants.js`、`src/backup.js`、`src/imageStore.js`、`src/AutoHandoffWorker.jsx`、`src/AutoReflectWorker.jsx`、`src/autoReflectFlag.js`、`src/BackupModal.jsx`、`src/ImageThumb.jsx`
+- `src/novelRegistry.js` / `src/novelManager.js` ← 多本小說儲存/切換核心
+- `src/ProjectSelector.jsx` ← 選書畫面
+- `src/EnhanceOutlineModal.jsx` ← 看板 AI 情節
+- `src/api.js` ← `PLANNING_MODEL` / `WRITING_MODEL` / `UTILITY_MODEL` 分工來源
+- `src/store.js` ← `currentNovelId` / `resetToBlank` / `skipHydration` / `mkChar.mbti`
 
 ## ⏭️ 下一步從哪繼續
+1. 使用者實際跑 `start-novel.bat`，**reload 後**確認選書畫面出現、現有小說在第一張卡、點開內容完整
+2. 有需要再做：清理孤兒備份 key、把 `apiKey` 抽成 app 級全域設定
+3. 若要擴充：多本小說可加「匯出整本 / 一鍵備份全部」
 
-1. 開 `start-novel.bat` 讓 Python 後端跑起來
-2. 跑一輪真實測試：建/選場景 → 用「誰聽得到」設悄悄話 → 各角色發言 → 確認私密訊息沒外洩 → 按「壓縮本章進度」或等自動壓縮 → 「轉化為散文」看串流 → 「自動寫本幕」→ 「一致性檢查」
-3. 驗生圖（需 Gemini key）→ 確認關預覽後圖還在、重開 app 還在
-4. 都 OK 就 `git checkout main && git merge feat/align-autowrite`（或開 PR）
-
-## 🗑️ 這次會話的雜訊（下次別重新討論）
-
-- lint 有 34 個既有 error，多是 `.venv`/WScript 垃圾與 Toast/SearchModal 舊 warning，非本次引入，別再追。
-- vite build 的 chunk >500kB 警告是既有的，無視。
+## 🗑️ 這次會話的雜訊（下次別重挖）
+- 一開始把 port「路徑」誤解成資料夾路徑，實為連接埠；已釐清
+- 截圖工具在 headless 對 backdrop-blur/漸層會逾時，改用 DOM 快照 + `eval` 驗證才穩

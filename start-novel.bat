@@ -23,7 +23,7 @@ if not exist "%~dp0server\.venv\Scripts\python.exe" (
   "%~dp0server\.venv\Scripts\python.exe" -m pip install -q -r "%~dp0server\requirements.txt"
 )
 
-echo [1/2] backend (new window, port 8770) ...
+echo [1/2] backend (new window, port 8791) ...
 start "Novel - Backend" cmd /k "cd /d ""%~dp0server"" && .venv\Scripts\python.exe -X utf8 run_dev.py"
 
 echo [2/2] frontend (new window, vite) ...
@@ -36,10 +36,10 @@ if not exist "%~dp0node_modules\" (
 echo.
 echo Waiting 6 seconds ...
 timeout /t 6 /nobreak >nul
-start "" "http://localhost:5173"
+start "" "http://localhost:5273"
 
 echo.
-echo Backend health: http://127.0.0.1:8770/health
-echo Frontend:       http://localhost:5173
+echo Backend health: http://127.0.0.1:8791/health
+echo Frontend:       http://localhost:5273
 echo.
 pause

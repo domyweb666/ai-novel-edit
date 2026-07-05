@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { useNovel } from './context';
 import { useNovelStore } from './store';
-import { callLLM, callLLMStream, isClaudeReady, buildEnglishImagePrompt, generateImagenImage } from './api';
+import { callLLM, callLLMStream, PLANNING_MODEL, WRITING_MODEL, isClaudeReady, buildEnglishImagePrompt, generateImagenImage } from './api';
 import { buildProsePrompts, buildProseChunkPrompts, buildCharImageContextZh } from './prompts';
 import { PROSE_CHUNK_THRESHOLD, PROSE_CHUNK_SIZE } from './constants';
 import { putImage, getImageURL, deleteImage } from './imageStore';
@@ -229,6 +229,7 @@ export function CharacterModal({ charId, onClose }) {
     { field: 'name',            label: '角色名稱',                    rows: 0 },
     { field: 'background',      label: '角色背景（過去、職業、秘密）',  rows: 3 },
     { field: 'corePersonality', label: '核心性格（不會改變的本質）',    rows: 2 },
+    { field: 'mbti',            label: 'MBTI 人格類型（如 INTJ，可留空）', rows: 0 },
     { field: 'currentState',    label: '當前狀態（動態，隨劇情更新）',  rows: 2 },
     { field: 'speakingStyle',   label: '說話風格（口頭禪、習慣動作）',  rows: 2 },
   ];
@@ -415,15 +416,16 @@ export function CharactersModal({ onClose, onEditChar }) {
 
   const handleQuickCreate = async () => {
     if (!isClaudeReady()) { toast.warn('Claude 後端未就緒：請先啟動後端並用 claude 登入'); return; }
-    if (!quickName.trim()) { toast.warn('請輸入角色名稱'); return; }
-    if (!quickDesc.trim()) { toast.warn('請輸入簡短描述'); return; }
+    if (!quickDesc.trim()) { toast.warn('請先輸入人物構想（可以很模糊）'); return; }
     setQuickLoading(true);
     try {
-      const systemPrompt = '你是一個角色設計助手。根據以下名字和描述，生成完整角色設定，特別是「單一視角」需要的私有知識三欄。\n輸出純 JSON（不含 markdown），格式：\n{"background":"角色背景(2-3句)","corePersonality":"核心性格(1-2句)","currentState":"當前狀態(1句)","speakingStyle":"說話風格(1-2句)","knownFacts":["這角色自己確定知道的事1","事2"],"secretFacts":["他知道但不會主動說的秘密1"],"falseBeliefs":["他誤以為是真的1"]}';
-      const userPrompt = `名字：${quickName.trim()}\n描述：${quickDesc.trim()}`;
-      const raw = await callLLM(systemPrompt, userPrompt);
+      const systemPrompt = '你是一位人物創作專家。根據使用者一段（可能很模糊的）人物構想，推演出完整、立體的角色設定。\n輸出純 JSON（不含 markdown 或說明），格式：\n{"name":"若使用者沒給名字就取一個貼合的中文名；有給就原樣沿用","mbti":"推斷的 MBTI 四字母類型（如 INTJ）","background":"角色的過往／來歷／職業／關鍵秘密（3-4 句，要具體不空泛）","corePersonality":"核心性格與人格特質（2-3 句，需與 MBTI 相符）","currentState":"故事開場時的身心狀態（1 句）","speakingStyle":"說話方式、口頭禪、語氣習慣（1-2 句）","knownFacts":["他確定知道的事1","事2"],"secretFacts":["他知道但不會主動說的秘密1"],"falseBeliefs":["他誤以為是真的事1"]}';
+      const userPrompt = `${quickName.trim() ? `名字：${quickName.trim()}\n` : ''}人物構想：${quickDesc.trim()}`;
+      const raw = await callLLM(systemPrompt, userPrompt, PLANNING_MODEL);
       const jsonStr = raw.replace(/```json\s*/g, '').replace(/```\s*/g, '').trim();
       const fields = JSON.parse(jsonStr);
+      const finalName = quickName.trim() || (fields.name || '').trim() || '新角色';
+      const finalMbti = (fields.mbti || '').trim();
       // ADD_CHAR is synchronous in Zustand — we can read the new ID immediately
       dispatch({ type: 'ADD_CHAR' });
       const chars = useNovelStore.getState().characters;
@@ -432,7 +434,8 @@ export function CharactersModal({ onClose, onEditChar }) {
         type: 'UPDATE_CHAR',
         id: newCharId,
         changes: {
-          name: quickName.trim(),
+          name: finalName,
+          mbti: finalMbti,
           background: fields.background || '',
           corePersonality: fields.corePersonality || '',
           currentState: fields.currentState || '',
@@ -444,7 +447,7 @@ export function CharactersModal({ onClose, onEditChar }) {
       });
       setQuickName('');
       setQuickDesc('');
-      toast.success(`角色「${quickName.trim()}」已建立`);
+      toast.success(`角色「${finalName}」已建立${finalMbti ? `（${finalMbti}）` : ''}`);
     } catch (e) {
       toast.error('AI 自動建立失敗：' + e.message);
     } finally {
@@ -458,19 +461,19 @@ export function CharactersModal({ onClose, onEditChar }) {
       <div className="mb-5 rounded-xl border-2 border-dashed border-emerald-300/60 bg-emerald-50/30 p-4">
         <div className="flex items-center gap-2 mb-3">
           <Brain size={15} className="text-emerald-700" />
-          <span className="text-sm font-semibold text-emerald-900">快速建立角色</span>
+          <span className="text-sm font-semibold text-emerald-900">AI 推演角色（性格・過往・MBTI）</span>
         </div>
         <div className="space-y-2.5">
           <input
             value={quickName}
             onChange={e => setQuickName(e.target.value)}
-            placeholder="角色名稱"
+            placeholder="角色名稱（可留空，讓 AI 取名）"
             className="w-full bg-white border border-stone-200 rounded-lg px-3 py-2 text-sm text-stone-800 focus:outline-none focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/15 transition-colors"
           />
           <textarea
             value={quickDesc}
             onChange={e => setQuickDesc(e.target.value)}
-            placeholder="簡短描述（1-2 句，例如：沉默寡言的退役軍人，隱藏著一段不為人知的過去）"
+            placeholder="人物構想，模糊也行（例如：一個不信任任何人的夜行者，內心其實渴望被理解）"
             rows={2}
             className="w-full bg-white border border-stone-200 rounded-lg px-3 py-2 text-sm text-stone-700 focus:outline-none focus:border-emerald-500/50 focus:ring-2 focus:ring-emerald-500/15 resize-none transition-colors"
           />
@@ -509,6 +512,9 @@ export function CharactersModal({ onClose, onEditChar }) {
                 <div className="flex items-center gap-2 min-w-0">
                   <div className={`w-3 h-3 rounded-full shrink-0 ${color.dot}`} />
                   <span className="text-stone-900 font-semibold text-sm">{char.name}</span>
+                  {char.mbti && (
+                    <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-full shrink-0">{char.mbti}</span>
+                  )}
                   {char.personalMemory.length > 0 && (
                     <span className="text-sm text-stone-500 bg-stone-100 px-1.5 py-0.5 rounded-full">
                       記憶 {char.personalMemory.length} 幕
@@ -604,7 +610,7 @@ export function ProseModal({ onClose }) {
         // 一般場景：單次串流，邊生邊看，不會卡在轉圈
         const { system, user } = buildProsePrompts(currentScene, currentAct, style);
         let acc = '';
-        for await (const chunk of callLLMStream(system, user)) {
+        for await (const chunk of callLLMStream(system, user, WRITING_MODEL)) {
           acc += chunk;
           setStreamText(acc);
         }
@@ -618,7 +624,7 @@ export function ProseModal({ onClose }) {
           const prevTail = full.slice(-200);
           const { system, user } = buildProseChunkPrompts(currentScene, currentAct, style, chunks[i], { index: i + 1, total: chunks.length, prevTail });
           let seg = '';
-          for await (const chunk of callLLMStream(system, user)) {
+          for await (const chunk of callLLMStream(system, user, WRITING_MODEL)) {
             seg += chunk;
             setStreamText(full + (full ? '\n\n' : '') + seg);
           }

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNovelStore } from './store';
-import { callLLM, isClaudeReady } from './api';
+import { callLLM, UTILITY_MODEL, isClaudeReady } from './api';
 import { buildReflectionV2Prompts, visibleHistory } from './prompts';
 import { REFLECT_STEP } from './constants';
 import { parseModelJsonObject } from './jsonExtract';
@@ -46,7 +46,7 @@ export default function AutoReflectWorker() {
     try {
       await new Promise(r => setTimeout(r, 1500));
       const { system, user } = buildReflectionV2Prompts(char, scene, act, visible);
-      const raw = await callLLM(system, user);
+      const raw = await callLLM(system, user, UTILITY_MODEL);
       const data = parseModelJsonObject(raw);
       const now = new Date().toISOString();
       if (data && (data.state || data.event)) {

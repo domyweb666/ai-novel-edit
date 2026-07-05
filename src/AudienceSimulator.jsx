@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNovel } from './context';
-import { callLLMStream, isClaudeReady } from './api';
+import { callLLMStream, UTILITY_MODEL, isClaudeReady } from './api';
 import { X, UserPlus, Play, MessageSquare, Trash2, ShieldAlert } from 'lucide-react';
 import { toast } from './Toast';
 
@@ -34,7 +34,7 @@ export function AudienceSimulatorModal({ onClose }) {
 
     try {
       let fullText = '';
-      for await (const chunk of callLLMStream(systemPrompt, `請閱讀以下最新章節片段並給予留言：\n\n${textContent}`)) {
+      for await (const chunk of callLLMStream(systemPrompt, `請閱讀以下最新章節片段並給予留言：\n\n${textContent}`, UTILITY_MODEL)) {
         fullText += chunk;
         setFeedbacks(prev => ({ ...prev, [persona.id]: fullText }));
       }
