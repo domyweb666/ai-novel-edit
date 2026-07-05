@@ -14,6 +14,7 @@ export const mkChar = (o = {}) => ({
   corePersonality: '',
   currentState: '',
   speakingStyle: '',
+  mbti: '',              // 人格類型（MBTI，如 INTJ）；作者參考，也會餵進寫作 prompt 讓角色更一致
   knownFacts: [],
   secretFacts: [],
   falseBeliefs: [],
@@ -207,6 +208,7 @@ export function normalizeProject(data) {
     relationships: data.relationships ?? {},
     personas: data.personas ?? [],
     characters: (data.characters ?? []).map(c => ({
+      mbti: '',
       knownFacts: [],
       secretFacts: [],
       falseBeliefs: [],
@@ -280,6 +282,32 @@ export const useNovelStore = create(
       // UI transient state (not persisted)
       streamingMessage: null, // { speakerId, text }
       setStreamingMessage: (msg) => set({ streamingMessage: msg }),
+
+      // 多本小說（transient，不寫進單本存檔）
+      currentNovelId: null,
+      setCurrentNovelId: (id) => set({ currentNovelId: id }),
+      pendingQuickStart: false, // 新建小說後：AppInner 掛載時自動開 Quick Start
+      setPendingQuickStart: (v) => set({ pendingQuickStart: v }),
+      // 重設成一本乾淨的空白小說（新建小說用；保留當前 apiKey）
+      resetToBlank: (title) => set((state) => {
+        const act = mkAct({ title: '第一幕' });
+        const scene = mkScene(act.actId, { title: '第一場' });
+        act.scenes = [scene];
+        return {
+          novelTitle: title || '未命名小說',
+          apiKey: state.apiKey,
+          lorebook: [],
+          characters: [],
+          acts: [act],
+          relationships: {},
+          chapters: [],
+          currentActId: act.actId,
+          currentSceneId: scene.sceneId,
+          personas: INITIAL.personas,
+          brainstorm: { concept: '', outline: '', conflict: '', characters: '' },
+          loreMode: 'rag',
+        };
+      }),
 
       // Helpers
       setApiKey: (v) => set({ apiKey: v }),
@@ -782,11 +810,15 @@ export const useNovelStore = create(
     }),
     {
       name: 'novel_autosave_v3',
+      // 多本小說：開機不自動載入；由選書畫面決定要 hydrate 哪一本（persist.setOptions + rehydrate）。
+      skipHydration: true,
       storage: createJSONStorage(() => idbStorage),
       partialize: (state) => {
         // Exclude transient state from persistence
         const rest = { ...state };
         delete rest.streamingMessage;
+        delete rest.currentNovelId;
+        delete rest.pendingQuickStart;
         return rest;
       },
       // 舊存檔載入時集中補齊新欄位預設值（encounteredEvents / images / incomingContext 等），

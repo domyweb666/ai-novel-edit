@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNovelStore } from './store';
-import { callLLM, isClaudeReady } from './api';
+import { callLLM, UTILITY_MODEL, isClaudeReady } from './api';
 import { buildIncrementalHandoffPrompts } from './prompts';
 import { HANDOFF_MIN_LEN, HANDOFF_STEP } from './constants';
 
@@ -39,7 +39,7 @@ export default function AutoHandoffWorker() {
       // 給 UI 一點喘息，避免和使用者操作搶
       await new Promise(r => setTimeout(r, 1200));
       const { system, user } = buildIncrementalHandoffPrompts(scene, act, prevSummary, newMsgs);
-      const summary = await callLLM(system, user);
+      const summary = await callLLM(system, user, UTILITY_MODEL);
       if (summary && summary.trim()) {
         useNovelStore.getState().setSceneHandoff(scene.sceneId, summary.trim(), history.length);
       }

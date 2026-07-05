@@ -5,7 +5,7 @@ import {
   Image as ImageIcon, X, Download, BarChart3,
 } from 'lucide-react';
 import { useNovel } from './context';
-import { callLLM, callLLMCached, buildEnglishImagePrompt, generateImagenImage, isClaudeReady } from './api';
+import { callLLM, callLLMCached, UTILITY_MODEL, WRITING_MODEL, buildEnglishImagePrompt, generateImagenImage, isClaudeReady } from './api';
 import { useNovelStore } from './store';
 import {
   buildStableSystemPrompt,
@@ -203,7 +203,7 @@ const SceneView = forwardRef(function SceneView(
       const user = buildUserMessage({ char, scene: sceneInput, act: currentAct, history: historyInput });
       const fullUser = volatileCtx + '\n\n' + user;
 
-      const fullText = (await callLLMCached(stablePrompt, fullUser)).trim();
+      const fullText = (await callLLMCached(stablePrompt, fullUser, WRITING_MODEL)).trim();
       if (!fullText) {
         toast.warn('生成結果為空（模型未回傳文字）。請再試一次，或檢查場景／在場角色設定。');
         return;
@@ -252,7 +252,7 @@ const SceneView = forwardRef(function SceneView(
     try {
       toast.info('1/4 壓縮本場進度…');
       const { system, user } = buildHandoffPrompts(currentScene, currentAct);
-      const summary = ((await callLLM(system, user)) || '').trim();
+      const summary = ((await callLLM(system, user, UTILITY_MODEL)) || '').trim();
       if (summary) useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary, histLen);
 
       toast.info('2/4 更新角色關係…');
@@ -311,7 +311,7 @@ const SceneView = forwardRef(function SceneView(
     setCheckingConsistency(true);
     try {
       const { system, user } = buildConsistencyCheckPrompts(char, last.text, currentScene);
-      const raw = await callLLM(system, user);
+      const raw = await callLLM(system, user, UTILITY_MODEL);
       const data = parseJSONSafe(raw);
       if (data && data.ok === false && Array.isArray(data.issues) && data.issues.length) {
         setFlaggedMsgs(prev => ({ ...prev, [last.id]: data.issues }));
@@ -355,7 +355,7 @@ const SceneView = forwardRef(function SceneView(
     try {
       const visible = visibleHistory(currentScene.history, char.id);
       const { system, user } = buildReflectionV2Prompts(char, currentScene, currentAct, visible);
-      const raw = await callLLM(system, user);
+      const raw = await callLLM(system, user, UTILITY_MODEL);
       const data = parseJSONSafe(raw);
       const now = new Date().toISOString();
       const store = useNovelStore.getState();
@@ -394,7 +394,7 @@ const SceneView = forwardRef(function SceneView(
     try {
       for (const mem of pastMems) {
         const { system, user } = buildMemorySummaryPrompts(char, mem);
-        const summary = await callLLM(system, user);
+        const summary = await callLLM(system, user, UTILITY_MODEL);
         if (summary) {
           dispatch({ type: 'UPDATE_MEM_SUMMARY', charId: char.id, sceneId: mem.sceneId, summary });
           count++;
@@ -433,7 +433,7 @@ const SceneView = forwardRef(function SceneView(
     setCompressing(true);
     try {
       const { system, user } = buildHandoffPrompts(currentScene, currentAct);
-      const summary = await callLLM(system, user);
+      const summary = await callLLM(system, user, UTILITY_MODEL);
       if (summary && summary.trim()) {
         useNovelStore.getState().setSceneHandoff(currentScene.sceneId, summary.trim(), (currentScene.history ?? []).length);
         toast.success('本章進度小抄已更新：之後續寫會記得前面的劇情。');
@@ -454,7 +454,7 @@ const SceneView = forwardRef(function SceneView(
     setEvolvingRel(true);
     try {
       const { system, user } = buildRelationshipEvolutionPrompts(currentScene, characters, relationships);
-      const raw = await callLLM(system, user);
+      const raw = await callLLM(system, user, UTILITY_MODEL);
       const parsed = parseJSONSafe(raw);
       const updates = Array.isArray(parsed?.updates) ? parsed.updates : [];
       if (!updates.length) {
@@ -501,7 +501,7 @@ const SceneView = forwardRef(function SceneView(
       let count = 0;
       for (const char of involved) {
         const { system, user } = buildActBatchReflectionPrompts(char, currentAct, actScenes);
-        const nextState = await callLLM(system, user);
+        const nextState = await callLLM(system, user, UTILITY_MODEL);
         if (nextState?.trim()) {
           dispatch({ type: 'UPDATE_CHAR', id: char.id, changes: { currentState: nextState.trim() } });
           useNovelStore.getState().appendCharEvent(char.id, {

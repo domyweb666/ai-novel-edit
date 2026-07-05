@@ -10,7 +10,7 @@
      └── Embedding (RAG) 與生圖 ──▶ Google Gemini / Imagen（需 Gemini key）
 ```
 
-- **文字生成**：場景續寫、摘要、評估等,全部打本機後端 `http://127.0.0.1:8770`,由後端轉呼叫 `claude` CLI。用的是 Claude 訂閱額度,不需要 Anthropic API key。
+- **文字生成**：場景續寫、摘要、評估等,全部打本機後端 `http://127.0.0.1:8791`,由後端轉呼叫 `claude` CLI。用的是 Claude 訂閱額度,不需要 Anthropic API key。
 - **RAG 向量檢索與生圖**：仍直接呼叫 Google Gemini(`text-embedding-004`)與 Imagen,需要在設定裡填 Gemini API key。
 - **資料儲存**：沒有資料庫。小說、角色、場景、版本全部存在前端 IndexedDB(`novel_autosave_v3`),後端是無狀態轉接層。
 
@@ -37,7 +37,7 @@
 start-novel.bat
 ```
 
-首次執行會自動建立後端 venv、裝依賴、裝 npm 套件,然後開瀏覽器到 `http://localhost:5173`。
+首次執行會自動建立後端 venv、裝依賴、裝 npm 套件,然後開瀏覽器到 `http://localhost:5273`。
 
 ### 手動啟動
 

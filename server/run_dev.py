@@ -1,5 +1,5 @@
 """
-Dev 啟動器 —— 等同 `uvicorn main:app --host 127.0.0.1 --port 8770 --reload`，
+Dev 啟動器 —— 等同 `uvicorn main:app --host 127.0.0.1 --port 8791 --reload`，
 但在建立事件迴圈之前先把 uvicorn 的 loop factory 換成 ProactorEventLoop。
 
 為什麼要這支（抄自 AI NOTE，是真坑）
@@ -38,4 +38,4 @@ import uvicorn  # noqa: E402 — 必須在 patch 之後 import
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="127.0.0.1", port=8770, reload=True)
+    uvicorn.run("main:app", host="127.0.0.1", port=8791, reload=True)

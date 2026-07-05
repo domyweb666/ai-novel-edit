@@ -3,7 +3,7 @@ import { Sparkles, Wand2 } from 'lucide-react';
 import { Modal } from './Modals';
 import { useNovel } from './context';
 import { useNovelStore } from './store';
-import { callLLM, isClaudeReady } from './api';
+import { callLLM, PLANNING_MODEL, isClaudeReady } from './api';
 import { toast } from './Toast';
 
 function parseJSONSafe(raw) {
@@ -57,7 +57,7 @@ export function CharacterCoachModal({ onClose }) {
 ${brief}
 
 請輸出 JSON：`;
-      const raw = await callLLM(system, user);
+      const raw = await callLLM(system, user, PLANNING_MODEL);
       const parsed = parseJSONSafe(raw);
       if (!parsed) {
         toast.error('AI 回傳格式無法解析，請再試一次。');

@@ -155,7 +155,7 @@ export function buildStableSystemPrompt({ char, characters, relationships, loreb
 背景：${char.background}
 
 ▌性格核心（永遠不變，無論發生什麼）
-${char.corePersonality}
+${char.corePersonality}${char.mbti ? `\n（人格類型參考：${char.mbti}，讓你的反應與選擇符合這個人格）` : ''}
 
 ▌此刻的狀態（身心狀況、情緒、最近發生的事對你的影響）
 ${char.currentState || '正常狀態，無特殊情緒'}
@@ -644,4 +644,51 @@ export function buildBrainstormSystemPrompt() {
 
 export function buildBrainstormUserPrompt(concept) {
   return `以下是我的初步構思，請以此為基礎幫我生成完整的小說架構：\n\n"${concept}"`;
+}
+
+// ── Enhance Outline（進行中的小說：把一句劇情走向拓展成場景卡）──────────────
+
+export function buildEnhanceOutlineSystemPrompt() {
+  return `你是一位專業的小說架構師。作者已經有一部進行中的小說，現在想沿著一個新的劇情走向「拓展」故事。
+你的任務：把作者這句（可能很模糊的）走向，具體化成若干個「場景」，並確保與既有的故事結構、角色、氛圍相容、能自然銜接。
+
+請使用 JSON 格式回傳（僅輸出此一 JSON 物件，勿加 markdown 或說明文字）：
+{
+  "outline": [
+    { "actTitle": "第X幕：...", "scenes": [{ "title": "場景名", "plotGoal": "這場要推進什麼", "setting": "地點與氛圍（1-2句，具體有畫面感）" }] }
+  ]
+}
+
+規則：
+- 若作者要「加進現有的某一幕」，outline 只回一個元素，actTitle 用該幕名稱，scenes 放要新增的場景（2-4 個）。
+- 若作者要「新增為新的一幕」，可回 1-2 個新幕，每幕 2-4 個場景。
+- 場景要具體、有戲劇性與對比感，能接續既有劇情，不要重複已存在的場景。
+- 嚴格標準 JSON：不可有尾隨逗號；字串內若需引號請用單引號語意，避免未跳脫的雙引號。
+- 語言：繁體中文。`;
+}
+
+export function buildEnhanceOutlineUserPrompt({ direction, novelTitle, acts = [], characters = [], mode = 'new', targetActTitle = '' }) {
+  const structure = acts.length
+    ? acts.map(a => {
+        const scenes = (a.scenes || [])
+          .map(s => `    - ${s.title}${s.plotGoal ? `（${s.plotGoal}）` : ''}`)
+          .join('\n');
+        return `  ${a.title}\n${scenes || '    - （尚無場景）'}`;
+      }).join('\n')
+    : '  （目前還沒有任何幕）';
+  const names = characters.map(c => c.name).filter(Boolean).join('、') || '（尚無角色）';
+  const how = mode === 'new'
+    ? '請新增為新的一幕（必要時可兩幕），延續整體故事。'
+    : `請把新場景加進「${targetActTitle}」這一幕，延續其既有場景，不要重複。`;
+  return `【現有故事脈絡】
+故事名稱：${novelTitle || '（未命名）'}
+現有結構：
+${structure}
+主要角色：${names}
+
+【作者想拓展的走向】
+${direction}
+
+【產出方式】
+${how}`;
 }
